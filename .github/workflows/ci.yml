@@ -38,10 +38,17 @@ jobs:
           grep -qE "^[0-9]+ passed, ${EXPECTED_SKIPS} skipped" pytest-output.txt \
             || { echo "::error::skip count changed; expected ${EXPECTED_SKIPS}. See the -rs list above."; exit 1; }
         env:
-          # Measured 2026-11-19 on a checkout with no project-filesystem
-          # artifacts beside it and this requirements-ci.txt installed:
-          # 772 passed, 9 skipped, 17 deselected. The nine are the GT category
-          # map (4 tests), the split group map, the CubiCasa5K checkpoint,
-          # unsloth, a stored pin-check run directory, and a pre-fix run log
-          # -- each named in the -rs list the step prints.
-          EXPECTED_SKIPS: 9
+          # Measured 2026-12-11 on the GitHub runner itself:
+          # 960 passed, 13 skipped, 19 deselected. The thirteen are the GT
+          # category map (4 tests), the split group map, the CubiCasa5K
+          # checkpoint, unsloth, a stored pin-check run directory, a pre-fix
+          # run log, and the two project test_input PDFs read by
+          # test_pdf_extractor_text_layer.py (4 tests) -- each named in the
+          # -rs list the step prints.
+          #
+          # The earlier pin of 9 (2026-11-19) was measured on the development
+          # host. test_pdf_extractor_text_layer.py reads its PDFs from an
+          # absolute path that exists there, so its 4 tests ran on that host
+          # and skip on the runner. Measure this count on the runner, not on
+          # a development machine.
+          EXPECTED_SKIPS: 13
