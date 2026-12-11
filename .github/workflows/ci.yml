@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      # requirements.txt is the environment the release was MEASURED in: GPU
+      # torch and paddlepaddle-gpu, neither installable here. The default
+      # suite needs neither -- see requirements-ci.txt for how that was
+      # measured. GPU/network tests are marked `slow` and deselected by
+      # pytest.ini, so nothing here loads a model.
+      - run: pip install -r requirements-ci.txt
+
+      - run: python -c "import torch; print(torch.__version__); assert not torch.cuda.is_available()"
+
+      # Skips are the thing to watch, not just failures. Several tests read
+      # project-filesystem artifacts that live beside a development checkout
+      # and are absent here, so they skip by design -- and a skip is how a
+      # test stops running without anyone noticing (a fixture under /tmp once
+      # self-skipped for four days). Pin the count: a new silent skip is a
+      # red build, and the fix is either a fixture or a deliberate bump here.
+      - name: Run the default suite and hold the skip count
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs | tee pytest-output.txt
+          grep -qE "^[0-9]+ passed, ${EXPECTED_SKIPS} skipped" pytest-output.txt \
+            || { echo "::error::skip count changed; expected ${EXPECTED_SKIPS}. See the -rs list above."; exit 1; }
+        env:
+          # Measured 2026-11-19 on a checkout with no project-filesystem
+          # artifacts beside it and this requirements-ci.txt installed:
+          # 772 passed, 9 skipped, 17 deselected. The nine are the GT category
+          # map (4 tests), the split group map, the CubiCasa5K checkpoint,
+          # unsloth, a stored pin-check run directory, and a pre-fix run log
+          # -- each named in the -rs list the step prints.
+          EXPECTED_SKIPS: 9

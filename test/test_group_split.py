@@ -2,6 +2,7 @@
 pinned groups land in test, and assignment is deterministic."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -53,7 +54,15 @@ def test_missing_map_file_fails_loudly(tmp_path):
 def test_configured_default_map_pins_the_gt_documents():
     from preprocessing_annotations.config import PipelineConfig
 
-    group_map = GroupMap.load(PipelineConfig().export.split_group_map_path)
+    # The shipped map lives under the project root (config.py: _PROJECT_ROOT),
+    # beside the checkout rather than inside it, so it is absent in a
+    # submodule or container layout. GroupMap.load raises there; skip instead,
+    # the way test_sft_dataset_decisions.py does for the GT category map.
+    path = PipelineConfig().export.split_group_map_path
+    if path is not None and not Path(path).exists():
+        pytest.skip(f"shipped split group map not on this host: {path}")
+
+    group_map = GroupMap.load(path)
 
     assert group_map.pinned_test_groups, "shipped map must pin the room-GT documents"
     assert group_map.group_of("326 ROCKAWAY - AVI-ON LAYOUT_page000.json") in group_map.pinned_test_groups

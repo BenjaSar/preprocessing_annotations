@@ -345,6 +345,38 @@ MANDATORY_CLASSES: Dict[str, List[str]] = {
 }
 
 # ---------------------------------------------------------------------------
+# Exact-only surface synonyms
+# ---------------------------------------------------------------------------
+# Whole labels that matched no table above, so the keyword gate
+# (sft_validator.SemanticRoomValidator) dropped them as non-rooms, although
+# each is a real room label. Found among the batch3/batch4 keyword-gate drops
+# (plan/sft_readiness_check_2026-12-10_taxonomy_expansion.md, section 8.7).
+#
+# Exact, whole-string matches only. Unlike the MANDATORY_CLASSES variants,
+# these never take part in the substring steps of resolve_mandatory, so they
+# cannot capture a longer label: "WATER TREATMENT" must not become CLINIC.
+# The keyword gate admits exactly these keys (anchored), so the two gates
+# cannot drift apart.
+#
+# Bare gender words follow the existing convention (MEN'S, WOMEN'S and
+# WOMEN already resolve to RESTROOM); a gendered toilet stays TOILET, as
+# MEN'S TOILET does.
+EXACT_SURFACE_SYNONYMS: Dict[str, str] = {
+    "MEN": "RESTROOM",
+    "MENS": "RESTROOM",
+    "WOMEN": "RESTROOM",
+    "WOMENS": "RESTROOM",
+    "RESTRM": "RESTROOM",
+    "TLT. MEN": "TOILET",
+    "TLT. WOMEN": "TOILET",
+    "W.I.C.": "CLOSET",
+    "EXAM": "CLINIC",
+    "TREATMENT": "CLINIC",
+    "SURGERY": "CLINIC",
+    "BOUTIQUE": "RETAIL",
+}
+
+# ---------------------------------------------------------------------------
 # Generalized surface rules
 # ---------------------------------------------------------------------------
 # Label forms that a fixed variant list cannot express because they carry a
@@ -797,7 +829,8 @@ def resolve_mandatory(raw: str) -> Optional[str]:
     Resolution order:
     1. Already a mandatory type → return as-is.
     2. VLM category map → translate directly.
-    3. Surface-form exact match (case-insensitive) → map to mandatory.
+    3. Surface-form exact match (case-insensitive) → map to mandatory,
+       then the exact-only EXACT_SURFACE_SYNONYMS.
     4. Substring match in mandatory classes.
     5. Substring match in extended classes → map to nearest mandatory.
     6. Unresolved → None.
@@ -824,6 +857,11 @@ def resolve_mandatory(raw: str) -> Optional[str]:
     # 3. Surface-form exact match (mandatory)
     if raw_upper in _SURFACE_TO_MANDATORY:
         return _SURFACE_TO_MANDATORY[raw_upper]
+
+    # 3'. Exact-only synonyms. Whole-string only; never used by the substring
+    # steps below (see EXACT_SURFACE_SYNONYMS).
+    if raw_upper in EXACT_SURFACE_SYNONYMS:
+        return EXACT_SURFACE_SYNONYMS[raw_upper]
 
     # 3a. Generalized surface rules (numbered generic rooms). Placed after the
     # exact surface lookup so a specific variant always wins, and before the

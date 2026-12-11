@@ -50,6 +50,7 @@ from ..automation import (
 from ..automation.sft_validator import (
     _merge_vlm_and_ocr,
     dropped_page_record,
+    failed_page_record,
     has_room_name_candidate,
 )
 from .code_fingerprint import source_fingerprint
@@ -72,6 +73,19 @@ from ..detection.attachment import AttachmentPolicy, AttachmentPolicyFactory
 from .run_lock import single_instance
 
 logger = logging.getLogger(__name__)
+
+
+def annotation_image_name(ann_path: Path, image_status: Dict[str, Dict[str, Any]]) -> str:
+    """The tracked image file an annotation belongs to, matched by stem.
+
+    Annotations are named after their image's stem, and images keep their own
+    extension (.png from PDFs, any of _IMAGE_EXTS from image input). Falls back
+    to the stem when the image was never tracked.
+    """
+    for name in image_status:
+        if Path(name).stem == ann_path.stem:
+            return name
+    return ann_path.stem
 
 
 # Step 6: Skip-reason tagging helper
@@ -1394,6 +1408,15 @@ class AnnotationPipeline:
                 logger.error(
                     f"    {ann_path.name}: Post-processing failed - {e}"
                 )
+                # The page has no processed annotation and stays out of
+                # skipped_pages/: record why, and flag it so the integrity
+                # check below counts it instead of reporting the run clean.
+                image_name = annotation_image_name(ann_path, image_status)
+                with open(dropped_attribution_dir / ann_path.name, "w") as f:
+                    json.dump(failed_page_record(image_name, e), f, indent=2)
+                if image_name in image_status:
+                    image_status[image_name]["postprocess_failed"] = True
+                    image_status[image_name]["skip_reason"] = f"post-processing failed: {e}"
 
         # Log post-processing summary
         logger.info(
@@ -1507,6 +1530,17 @@ class AnnotationPipeline:
             name for name, s in image_status.items()
             if s["loaded"] and not s["annotated"] and not s.get("classified_skip")
         ]
+        _postprocess_failed = [
+            name for name, s in image_status.items() if s.get("postprocess_failed")
+        ]
+        if _postprocess_failed:
+            logger.error(
+                f"PIPELINE INTEGRITY FAILURE: {len(_postprocess_failed)} image(s) "
+                f"failed STEP 4 post-processing and are absent from every export. "
+                f"Reasons are in dropped_page_attribution/. "
+                f"Affected files: {_postprocess_failed}"
+            )
+            stats["images_postprocess_failed"] = len(_postprocess_failed)
         if _never_annotated:
             logger.error(
                 f"PIPELINE INTEGRITY FAILURE: {len(_never_annotated)} image(s) "
@@ -1515,7 +1549,7 @@ class AnnotationPipeline:
                 f"Affected files: {_never_annotated}"
             )
             stats["images_skipped_silently"] = len(_never_annotated)
-        else:
+        elif not _postprocess_failed:
             total_tracked = len(image_status)
             total_classified = len(_classified_skips_list)
             total_annotated = total_tracked - total_classified

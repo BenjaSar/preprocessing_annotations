@@ -3,16 +3,28 @@
 
 Usage: python check_coco.py <output_dir>
        python check_coco.py  # scans common output dirs
+
+Exit codes (so this can gate a chain, not only inform a reader):
+    0  every split read, and at least one annotation was exported
+    1  nothing to check (no split files at the given path) or 0 annotations
+    2  a split file exists but could not be read
+
+Before 2026-11-19 this always exited 0: pointed at a run directory instead
+of its coco/ subdirectory it printed "TOTAL annotations across 0 files: 0"
+and reported success, which is the same output a run that exported nothing
+produces. The printed report is unchanged; only the exit code is new.
 """
 import json, sys, os
 from pathlib import Path
+
+UNREADABLE = object()  # distinct from "read fine, zero annotations"
 
 def check(coco_path: Path):
     try:
         d = json.loads(coco_path.read_text())
     except Exception as e:
         print(f"  ERROR reading {coco_path}: {e}")
-        return 0
+        return UNREADABLE
 
     annotations = d.get("annotations", [])
     images = {img["id"]: img["file_name"] for img in d.get("images", [])}
@@ -47,6 +59,7 @@ if __name__ == "__main__":
 
     grand = 0
     found = 0
+    unreadable = 0
     for t in targets:
         for split in ["train.json", "val.json", "test.json"]:
             p = t / split if t.suffix != ".json" else t
@@ -55,7 +68,21 @@ if __name__ == "__main__":
             else:
                 p = t / split
             if p.exists():
-                grand += check(p)
+                result = check(p)
                 found += 1
+                if result is UNREADABLE:
+                    unreadable += 1
+                else:
+                    grand += result
 
     print(f"\nTOTAL annotations across {found} files: {grand}")
+
+    if unreadable:
+        print(f"FAIL: {unreadable} split file(s) could not be read")
+        sys.exit(2)
+    if found == 0:
+        print("FAIL: no split file found — check the path points at a run's coco/ directory")
+        sys.exit(1)
+    if grand == 0:
+        print("FAIL: 0 annotations across every split — this run exported no SFT data")
+        sys.exit(1)

@@ -31,6 +31,7 @@ from release import (  # noqa: E402
     check_band,
     check_code,
     check_detectors,
+    check_export_inputs,
     check_sam3,
     check_yolo,
     draw_if_asked,
@@ -111,6 +112,17 @@ def test_the_band_file_agrees_with_the_manifest_on_the_code():
     verdict = check_band(load_manifest())
 
     assert verdict["ok"], verdict
+
+
+def test_a_manifest_re_pinned_without_its_band_is_refused():
+    """Re-pinning one file of the pair must fail the check, not pass it."""
+    manifest = load_manifest()
+    other_code = {**manifest, "code_fingerprint": "0" * len(manifest["code_fingerprint"])}
+
+    verdict = check_band(other_code)
+
+    assert not verdict["ok"]
+    assert verdict["agrees_with_manifest"] is False
 
 
 # --- the command this release runs -----------------------------------------
@@ -311,10 +323,77 @@ def test_one_failing_detector_fails_the_detector_check():
     assert not verdict["ok"]
 
 
+# --- export inputs ---------------------------------------------------------
+
+
+def _export_config(path):
+    """A stand-in PipelineConfig whose export section names `path`."""
+
+    class _Export:
+        split_group_map_path = path
+
+    class _Config:
+        export = _Export()
+
+    return _Config
+
+
+def _with_config(monkeypatch, path):
+    """Make check_export_inputs see a config whose group map is `path`."""
+    import preprocessing_annotations.config as config_module
+
+    monkeypatch.setattr(config_module, "PipelineConfig", _export_config(path))
+
+
+def test_a_missing_split_group_map_fails_preflight(tmp_path, monkeypatch):
+    """STEP 7 raises on it, so the GPU must not be spent first.
+
+    This is the submodule and container case: the map is resolved from the
+    directory containing the checkout, and nothing mounts it there.
+    """
+    _with_config(monkeypatch, tmp_path / "gt_segmentation" / "split_group_map.json")
+
+    verdict = check_export_inputs()
+
+    assert not verdict["ok"]
+    assert verdict["exists"] is False
+    assert "split_group_map.json" in verdict["split_group_map"]
+
+
+def test_a_present_split_group_map_passes_preflight(tmp_path, monkeypatch):
+    path = tmp_path / "split_group_map.json"
+    path.write_text(json.dumps({"groups": {}, "pinned_test_groups": []}))
+    _with_config(monkeypatch, path)
+
+    assert check_export_inputs()["ok"]
+
+
+def test_splitting_by_document_is_a_pass_not_a_missing_file(monkeypatch):
+    """None is the supported "every document is its own group" mode."""
+    _with_config(monkeypatch, None)
+
+    verdict = check_export_inputs()
+
+    assert verdict["ok"] and verdict["split_group_map"] is None
+
+
+def test_a_missing_export_input_fails_the_whole_preflight(monkeypatch):
+    """Wired into the gate, not merely present."""
+    passing = lambda *args, **kwargs: {"ok": True}  # noqa: E731
+    for name in ("check_code", "check_adapter", "check_band", "check_detectors", "check_room_combine"):
+        monkeypatch.setattr(release_module, name, passing)
+    monkeypatch.setattr(release_module, "check_export_inputs", lambda: {"ok": False})
+
+    verdict = preflight(load_manifest())
+
+    assert not verdict["ok"]
+    assert verdict["checks"]["export_inputs"]["ok"] is False
+
+
 def test_a_failing_detector_check_fails_the_whole_preflight(monkeypatch):
     """The check has to be wired into the gate, not merely exist."""
     passing = lambda *args, **kwargs: {"ok": True}  # noqa: E731
-    for name in ("check_code", "check_adapter", "check_band"):
+    for name in ("check_code", "check_adapter", "check_band", "check_room_combine"):
         monkeypatch.setattr(release_module, name, passing)
     monkeypatch.setattr(release_module, "check_detectors", lambda manifest: {"ok": False})
 

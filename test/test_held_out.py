@@ -68,6 +68,13 @@ def test_to_dict_reports_precision():
 
 
 def test_evaluate_sweep_replays_candidates_and_includes_default(tmp_path):
+    # evaluate_sweep scores categories, which reads the GT category map from
+    # the project root (config.py: _PROJECT_ROOT). That file sits beside the
+    # checkout, not in it, so it is absent in a submodule or container layout.
+    category_map = RoomGtEvalConfig().gt_category_map_path
+    if not category_map.exists():
+        pytest.skip(f"GT category map not on this host: {category_map}")
+
     gt_path, run = write_run_and_gt(tmp_path)
 
     report = evaluate_sweep(

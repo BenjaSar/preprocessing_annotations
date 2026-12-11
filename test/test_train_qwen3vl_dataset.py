@@ -12,7 +12,14 @@ import pytest
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "scripts"))
 
-from train_qwen3vl_unsloth import build_parser, load_datasets, load_split, select_examples
+from train_qwen3vl_unsloth import (
+    build_parser,
+    dataset_provenance,
+    load_datasets,
+    load_split,
+    pipeline_code_fingerprint,
+    select_examples,
+)
 
 
 def _dataset(tmp_path, examples, split="train"):
@@ -166,6 +173,63 @@ def test_eval_steps_is_configurable():
     """--eval must actually evaluate; the interval is a flag, not a constant."""
     args = build_parser().parse_args(["--dataset", "d", "--out", "o", "--eval", "--eval-steps", "10"])
     assert args.eval and args.eval_steps == 10
+
+
+# --- provenance --------------------------------------------------------------
+# The shipped adapter's report named only dataset directories, which were
+# session scratchpads and are gone; nothing recorded what was IN them (audit
+# 2026-12-01). These pin that a report can now prove its own inputs.
+
+
+def test_provenance_digests_every_split_by_content(tmp_path):
+    import hashlib
+
+    data = _dataset(tmp_path / "a", [_example()])
+    _dataset(data, [_example()], split="val")
+
+    digests = dataset_provenance([data])[str(data)]
+
+    assert set(digests) == {"train", "val"}
+    assert digests["train"] == hashlib.sha256((data / "train.jsonl").read_bytes()).hexdigest()
+
+
+def test_provenance_changes_when_the_data_does(tmp_path):
+    """The point of a digest: a different export cannot pass as the same one."""
+    first = _dataset(tmp_path / "a", [_example()])
+    before = dataset_provenance([first])[str(first)]["train"]
+
+    _dataset(first, [_example(), _example(image="images/tile_1_1_10_10.png")])
+
+    assert dataset_provenance([first])[str(first)]["train"] != before
+
+
+def test_provenance_omits_a_split_that_was_never_exported(tmp_path):
+    data = _dataset(tmp_path / "a", [_example()])
+
+    assert dataset_provenance([data])[str(data)] == {"train": data_digest(data)}
+
+
+def data_digest(data):
+    import hashlib
+
+    return hashlib.sha256((data / "train.jsonl").read_bytes()).hexdigest()
+
+
+def test_provenance_keeps_each_dataset_separate(tmp_path):
+    a = _dataset(tmp_path / "a", [_example()])
+    b = _dataset(tmp_path / "b", [_example(), _example()])
+
+    provenance = dataset_provenance([a, b])
+
+    assert list(provenance) == [str(a), str(b)]
+    assert provenance[str(a)]["train"] != provenance[str(b)]["train"]
+
+
+def test_the_recorded_fingerprint_is_the_one_pipeline_runs_record():
+    """Same function a run writes into pipeline_config.json, so the two agree."""
+    from preprocessing_annotations.orchestration.code_fingerprint import source_fingerprint
+
+    assert pipeline_code_fingerprint() == source_fingerprint()
 
 
 def test_smoke_test_default_is_the_small_model():

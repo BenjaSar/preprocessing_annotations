@@ -174,6 +174,14 @@ A LoRA adapter must be asked with the prompt it was trained on:
 `--unsloth-room-prompt sft_label`. The backend default is `production`. Nothing in
 the pipeline reports the mismatch — `deploy/release.py` is the thing that does.
 
+**PaliGemma2 and Qwen3-VL-MoE are not backends here.** `--vlm-backend` accepts
+`claude`, `qwen` and `unsloth` only, and `--unsloth-model` offers the Qwen3-VL
+2B/4B/8B variants. The pipeline's role for any other model family is its *output*:
+the COCO export (`export/exporters.py:COCOExporter`) is written in the format those
+fine-tuning stacks consume, and `export/qwen_sft_exporter.py` builds Qwen3-VL chat
+JSONL from a finished run. Training a different family starts from those files, not
+from a backend flag.
+
 ---
 
 ## CLI reference
@@ -469,6 +477,16 @@ Three mechanisms, all enforced in code:
 Stated here and in `deploy/release.json` under `known_limits`, so a consumer learns
 them from the documentation rather than from an empty field in production.
 
+- **The run reads two files from outside the checkout.** `config/config.py` resolves
+  its project root as `parents[4]` — the directory *containing* this repository — and
+  STEP 7 loads `<project root>/gt_segmentation/split_group_map.json` there
+  (`orchestration/pipeline.py:1458`). That call raises when the file is absent, so a
+  checkout placed elsewhere (a submodule, a container) annotates every page and then
+  **exits 1 at the export with no `coco/` written** — measured 2026-11-19. YOLO's
+  checkpoint is resolved the same way and fails silently instead. Provide both where
+  the deployment puts the checkout, or set `ExportConfig.split_group_map_path` to
+  `None` to split by document. `deploy/release.py --check` reports the group map as
+  its `export_inputs` check.
 - **Room extents are not produced.** `gt_rooms_iou_matched` is 0 and `extent_f1` is
   0.0. The pipeline localizes room *labels*. `--use-vector-room-extent` is a pilot,
   off by default.

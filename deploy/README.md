@@ -13,7 +13,12 @@ python deploy/release.py --verify-run <run dir>        # postflight an existing 
 
 python deploy/release.py -i <in> -o <run> --visualize  # ...and draw it
 python deploy/release.py --verify-run <run> --visualize  # draw a run already made
+
+python deploy/release.py -i <in> -o <run> --no-room-combine   # skip the room-combine step
+python deploy/release.py --verify-run <run>                    # (re)combine a run already made
 ```
+
+Detector staged somewhere else: `--xmarva-root /mnt/xmarva`. No manifest edit.
 
 Exit 0 means the release is intact. Exit 1 names the field that disagrees.
 
@@ -123,6 +128,48 @@ labeling config this repo does not hold, so a polygon there needs a project
 change first. The **Qwen SFT** exporter reads label boxes only — training on
 extents would be a different task. Both are stated in `release.json` under
 `known_limits`.
+
+## Room combine: xmarva extents for the named rooms, on by default
+
+After a run passes postflight, `combine_step.py` runs xmarva (`eval/xmarva_predict.py`, in the
+detector's own Python 3.11 environment, CPU) on the run's pages, then `combine_rooms.py` joins its
+room boxes to the run's final rooms by the pipeline's own rules: the FIX-9 exclusion-zone filter
+(title blocks, BOM tables) and the extent attach rule. Decision 2026-12-09: xmarva is the
+extent source here; the vector-wall extent above is not read by this step.
+
+Decisions 2026-12-10 (plan sections 16–17), both declared in `release.json` `room_combine`:
+
+- `input_render.pdf_annotations: false` — xmarva reads each page re-rendered from its source PDF
+  with the PDF's annotation layer hidden (`combine_render.py`, through the pipeline's own
+  `PDFExtractor.render_page` at the run's recorded dpi). A page without annotations, whose PDF is
+  not found (the run manifest's `-i`), or whose render differs in size uses the run's own image;
+  `room_combine/input_render.json` says which, per page. The run's `images/` are not touched, and
+  pictures are drawn on them.
+- `layout_marker_zones: true` — boxes are also dropped in logo and revision/reference-table zones,
+  built by the pipeline's `layout_marker_zones()` (`ingestion/ocr_extractor.py`) from each page's
+  STEP 3 OCR tokens (`annotations/<stem>.json`), by the same FIX-9 rule, counted apart as
+  `layout_zone_dropped`. The label path never calls it: its zones and candidates are unchanged.
+  A page without saved tokens keeps its saved zones only and is listed in
+  `pages_without_ocr_tokens`.
+
+A release that declares neither key behaves as before (the run's `images/`, saved zones only).
+
+| | |
+|---|---|
+| Configured by | `release.json` `room_combine`: detector paths, config and weights by sha256, library versions, `cfg_options` (4000×2400, `max_per_img` 400), label `room`, score ≥ .5 |
+| Preflight | the detector's interpreter exists, its config and weights match their digests, torch/mmcv/mmdet are the pinned versions. Fails the whole preflight, before the GPU is spent. `--no-room-combine` leaves it out |
+| Output | `<run>/room_combine/`: `<stem>.json` per page with a processed annotation (rooms with `label_bbox` + `extent` or `null`, `unnamed_rooms`, `exclusion_zones`, `layout_zones`, `counts`), `summary.json`, `overview/<stem>.png`, `xmarva_predictions.json`, `xmarva.log`, `input_render.json`. The staged render is deleted once xmarva has read it. Built in `room_combine.partial/` and renamed when complete; removed on failure |
+| Verdict | `room_combine`: `status` `ok` / `failed` / `skipped` + `reason`, totals, `pages_not_combined`, `input_render` (pages per input, seconds), `pages_without_ocr_tokens`, `pages_set_aside` (the run's `skipped_pages/`), `detector_ran` (false when every page was set aside: xmarva is not started and the result has 0 pages), timing. **Never changes `ok` or the exit code** |
+| Not touched | `processed_annotations/`, `coco/`, the Label Studio export: the SFT exporter and the exports read exactly what they read before |
+| Cost | ~44 s CPU per page, 3.9 GB RSS (measured 2026-12-09, 58 pages in 42 m 41 s) |
+| Measured | 48 GT pages of `adapter_real_v1_b1275`: label P .875 / R .792 / F1 .832 (pipeline alone .937 / .611 / .740); extent P .700 / R .595. Pinned by count in `eval/pins/room_combine.json` (`test/test_room_combine_pin.py`) |
+| Determinism | two independent xmarva runs over the same 58 pages wrote bit-identical predictions |
+| Licence | weights CC BY-NC (trained on CubiCasa5k): non-commercial use only |
+
+Pages set aside (`skipped_pages/`) are not combined, and xmarva does not run on them: the result
+above was measured on processed pages only, and which set-aside pages should get rooms is still
+an open decision. A page left in `images/` without a processed annotation is listed in
+`pages_not_combined`, never silently dropped.
 
 ## Re-pinning after a legitimate code change
 

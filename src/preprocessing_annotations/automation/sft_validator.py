@@ -24,6 +24,7 @@ try:
     from .taxonomy import (
         MANDATORY_CLASSES, VALID_TYPES, normalize_to_mandatory,
         get_extended_type, strip_window_suffix, resolve_exact_short_variant,
+        EXACT_SURFACE_SYNONYMS,
     )
     from .abbreviations import ABBREVIATION_MAP as _ABBREVIATION_MAP
     from .abbreviations import expand_abbreviation as _expand_abbreviation_shared
@@ -34,12 +35,24 @@ except ImportError:
     from taxonomy import (
         MANDATORY_CLASSES, VALID_TYPES, normalize_to_mandatory,
         get_extended_type, strip_window_suffix, resolve_exact_short_variant,
+        EXACT_SURFACE_SYNONYMS,
     )
     from abbreviations import ABBREVIATION_MAP as _ABBREVIATION_MAP
     from abbreviations import expand_abbreviation as _expand_abbreviation_shared
     from annotation_schema import box_convention_of
     from detection.window_evidence import is_window_shaped
     from config import WindowEvidenceConfig, RoomFilterConfig
+
+
+def _room_name(room: Dict) -> str:
+    """A room's label text, never None.
+
+    The merge and the VLM path can store ``room_name``/``name`` as an explicit
+    None, and ``room.get("room_name") or room.get("name", "")`` then returns
+    that None (the default applies only to a missing key), which crashed every
+    caller that went on to ``.strip()``/``.upper()`` it.
+    """
+    return room.get("room_name") or room.get("name") or ""
 
 
 class SemanticRoomValidator:
@@ -349,6 +362,10 @@ class SemanticRoomValidator:
         # literal isn't enough.
         r"\bCUSTOMER\s*R\.?\s*R\.?",   # "CUSTOMER R.R.", "CUSTOMER RR", OCR-merged "CUSTOMERRR"
         r"\bMECH\s*/\s*ELEC\b",        # "MECH/ELEC", "MECH /ELEC"
+        # 2026-12-10: taxonomy's exact-only synonyms, admitted as whole
+        # labels only. Anchored on purpose: a keyword "TREATMENT" would also
+        # admit "WATER TREATMENT", and "MEN" any note with that word.
+        r"^(?:" + "|".join(re.escape(k) for k in sorted(EXACT_SURFACE_SYNONYMS)) + r")$",
     )
 
     # Class-level compiled word-boundary pattern built from VALID_ROOM_KEYWORDS.
@@ -421,8 +438,7 @@ class SemanticRoomValidator:
 
         for room in rooms:
             # CRITICAL FIX: VLM outputs use "room_name", OCR outputs use "name"
-            name = room.get("room_name") or room.get("name", "")
-            name = name.upper().strip()
+            name = _room_name(room).upper().strip()
 
             # Skip if empty name
             if not name:
@@ -617,7 +633,7 @@ def filter_by_confidence(rooms: List[Dict], min_confidence: float = 0.85,
 
         # OCR rooms: have confidence field → apply two-tier filtering
         confidence = room.get("confidence", 0)
-        room_name = (room.get("name") or room.get("room_name", "")).upper()
+        room_name = (room.get("name") or room.get("room_name") or "").upper()
 
         # Abbreviation-recovered rooms have already been validated by dictionary
         # lookup in ResidentialAbbreviationRecovery.  Applying a confidence
@@ -661,7 +677,7 @@ def validate_for_sft(room: Dict) -> Tuple[bool, Dict[str, bool]]:
     Returns:
         Tuple of (is_valid, checks_dict)
     """
-    name = room.get("room_name") or room.get("name", "")
+    name = _room_name(room)
 
     # Validate against the base mandatory type.
     # strip_window_suffix() removes any "w/ windows" / "w/ skylights" / "w/ side
@@ -1738,7 +1754,7 @@ def prepare_sft_annotation(
     # and move them to room_number if room_number is empty or auto-incremented.
     _ROOM_NUM_SUFFIX = re.compile(r'^([A-Z][A-Z /]+?)\s+#?(\d{3,})$')
     for room in rooms:
-        rn = room.get("room_name") or room.get("name", "")
+        rn = _room_name(room)
         m = _ROOM_NUM_SUFFIX.match(rn.strip())
         if m:
             clean_name = m.group(1).strip()
@@ -1757,7 +1773,7 @@ def prepare_sft_annotation(
     # Step 0c-iii: Fix 2b — Also clean "OFFICE 2905" style OCR artifacts
     _ROOM_NUM_SUFFIX_SHORT = re.compile(r'^([A-Z][A-Z /]+?)\s+(\d{2,})$')
     for room in rooms:
-        rn = room.get("room_name") or room.get("name", "")
+        rn = _room_name(room)
         if _ROOM_NUM_SUFFIX.match(rn.strip()):
             continue  # Already cleaned above
         m = _ROOM_NUM_SUFFIX_SHORT.match(rn.strip())
@@ -2056,7 +2072,7 @@ def prepare_sft_annotation(
     # regardless of VLM output variance.  This is idempotent: rooms already
     # correctly typed (KITCHEN→kitchen) are unchanged.
     for room in rooms:
-        room_name = room.get("room_name") or room.get("name", "")
+        room_name = _room_name(room)
         if room_name:
             normalized = normalizer.normalize(
                 room_name, block_single_letter_abbreviations=block_single_letter_abbreviations
@@ -2216,6 +2232,10 @@ _RAW_CANDIDATE_KEYS = ("rooms", "ocr_rooms", "roomsRecognized")
 
 NO_ROOM_NAME_CANDIDATES = "NO_ROOM_LABEL_CANDIDATES"
 
+# STEP 4 raised while post-processing the page: it has no processed annotation
+# and was not moved to skipped_pages/, so without a record it vanished silently.
+POST_PROCESSING_FAILED = "POST_PROCESSING_FAILED"
+
 
 def has_room_name_candidate(
     raw_annotation: Dict, block_single_letter_abbreviations: bool = True
@@ -2258,3 +2278,16 @@ def dropped_page_record(
     if not has_name_candidate:
         record["page_reason"] = NO_ROOM_NAME_CANDIDATES
     return record
+
+
+def failed_page_record(image_file: str, error: BaseException) -> Dict[str, Any]:
+    """Attribution record for a page whose post-processing raised.
+
+    Same record family as dropped_page_record, so one directory holds every
+    page that reached STEP 4 and left no processed annotation.
+    """
+    return {
+        "image_file": image_file,
+        "page_reason": POST_PROCESSING_FAILED,
+        "error": f"{type(error).__name__}: {error}",
+    }

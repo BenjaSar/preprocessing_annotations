@@ -10,6 +10,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from shapely.geometry import box
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "eval"))
@@ -85,6 +86,15 @@ def test_loaded_rooms_carry_their_class(tmp_path):
 
 
 def test_shipped_category_map_is_loadable_and_complete():
-    category_map = load_gt_category_map(RoomGtEvalConfig().gt_category_map_path)
+    # The map is a project-filesystem artifact under RoomGtEvalConfig's
+    # project root (config.py: _PROJECT_ROOT, the directory containing this
+    # checkout), not a repo-tracked fixture. It is absent wherever the
+    # checkout is not beside gt_segmentation/ -- a submodule or a container.
+    # Same guard as test_sft_dataset_decisions.py's, over the same file.
+    path = RoomGtEvalConfig().gt_category_map_path
+    if not path.exists():
+        pytest.skip(f"GT category map not on this host: {path}")
+
+    category_map = load_gt_category_map(path)
     assert category_map["mapping"], "map must not be empty"
     assert "reviewed" in category_map

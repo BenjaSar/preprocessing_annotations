@@ -36,14 +36,18 @@ Deliberately not in src/: any edit there changes code_fingerprint, which
 invalidates the pinned recall band and would cost a full re-measurement of
 every seed in it. This layer sits above the frozen code and reads it.
 
+After an accepted run, the room-combine step (combine_step.py) adds xmarva
+room extents to the run's named rooms, by default, in <run dir>/room_combine/.
+Its outcome is the verdict's "room_combine" block; it never changes "ok" or
+the exit code.
+
 Usage:
     python deploy/release.py --check
-    python deploy/release.py --input <dir> --output <run dir> [--visualize]
-    python deploy/release.py --verify-run <run dir> [--visualize]
+    python deploy/release.py --input <dir> --output <run dir> [--visualize] [--no-room-combine]
+    python deploy/release.py --verify-run <run dir> [--visualize] [--no-room-combine]
 """
 
 import argparse
-import hashlib
 import importlib
 import json
 import logging
@@ -55,13 +59,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "eval"))
+sys.path.insert(0, str(Path(__file__).parent))
 
-from report_io import emit_report
+import combine_step  # noqa: E402
+from file_digest import CHUNK, digest  # noqa: E402,F401  (both were defined here; kept importable)
+from report_io import emit_report  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 MANIFEST_PATH = Path(__file__).parent / "release.json"
-CHUNK = 1 << 20
 
 # How the pipeline names the log it writes into every run directory
 # (orchestration/pipeline.py, the FileHandler set up at run start).
@@ -79,15 +85,6 @@ VISUALIZE_SCRIPT = Path(__file__).parent.parent / "scripts" / "visualize_bbox.py
 
 def load_manifest(path: Path = MANIFEST_PATH) -> Dict[str, Any]:
     return json.loads(Path(path).read_text())
-
-
-def digest(path: Path) -> str:
-    """sha256 of a file, read in chunks -- the weights are ~100MB."""
-    h = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(CHUNK), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def resolve_adapter(manifest: Dict[str, Any], root: Optional[Path] = None) -> Path:
@@ -260,15 +257,69 @@ def check_detectors(
     }
 
 
-def preflight(manifest: Dict[str, Any], adapter_root: Optional[Path] = None) -> Dict[str, Any]:
-    """Everything checkable before the GPU is spent. Pure; returns a verdict."""
+def check_export_inputs() -> Dict[str, Any]:
+    """The data file STEP 7 reads, checked before the GPU is spent.
+
+    The COCO export loads the split group map
+    (orchestration/pipeline.py: GroupMap.load(config.export.
+    split_group_map_path)) and that call RAISES when the file is absent --
+    unlike a detector, which logs and carries on. The path is resolved from
+    the pipeline's project root, the directory *containing* the checkout
+    (config/config.py: _PROJECT_ROOT = parents[4]), so it is present in the
+    development layout and absent in a submodule or a container that does
+    not mount it.
+
+    Measured 2026-11-19 from a checkout without it: the run annotated every
+    page, then exited 1 at STEP 7 and wrote no coco/ at all. Three and a half
+    hours of GPU time, no dataset. This check is five milliseconds.
+
+    A configured None is a pass, not a failure: that is the supported
+    "split by document" mode (export/group_split.py: GroupMap.load).
+    """
+    _expose_pipeline()
+    from preprocessing_annotations.config import PipelineConfig
+
+    path = PipelineConfig().export.split_group_map_path
+    if path is None:
+        return {"split_group_map": None, "mode": "split by document", "ok": True}
+    exists = Path(path).exists()
+    return {"split_group_map": str(path), "exists": exists, "ok": exists}
+
+
+def check_room_combine(manifest: Dict[str, Any], xmarva_root: Optional[Path] = None) -> Dict[str, Any]:
+    """The room-combine detector the release pins: interpreter, files by content, library versions.
+
+    Checked before the GPU is spent because the step runs by default: a
+    release that would end with no combined rooms fails here, in seconds,
+    rather than after the run. A release that declares no step passes.
+    """
+    spec = manifest.get("room_combine")
+    if spec is None:
+        return {"declared": False, "ok": True}
+    return combine_step.check_detector(spec, combine_step.resolve_detector(spec, xmarva_root))
+
+
+def preflight(
+    manifest: Dict[str, Any],
+    adapter_root: Optional[Path] = None,
+    room_combine: bool = True,
+    xmarva_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Everything checkable before the GPU is spent. Pure; returns a verdict.
+
+    `room_combine=False` (--no-room-combine) leaves the combine detector out:
+    a run that will not combine is not held to it.
+    """
     adapter = resolve_adapter(manifest, adapter_root)
     checks = {
         "code": check_code(manifest),
         "adapter": check_adapter(manifest, adapter),
         "band": check_band(manifest),
         "detectors": check_detectors(manifest),
+        "export_inputs": check_export_inputs(),
     }
+    if room_combine:
+        checks["room_combine"] = check_room_combine(manifest, xmarva_root)
     return {
         "release": manifest["name"],
         "stage": "preflight",
@@ -536,6 +587,37 @@ def draw_if_asked(verdict: Dict[str, Any], run_dir: Path, wanted: bool) -> None:
         )
 
 
+def combine_rooms(
+    manifest: Dict[str, Any],
+    verdict: Dict[str, Any],
+    run_dir: Path,
+    wanted: bool,
+    xmarva_root: Optional[Path] = None,
+    run_step: Callable[..., Dict[str, Any]] = combine_step.run_room_combine,
+) -> Dict[str, Any]:
+    """The verdict's "room_combine" block: run the step when wanted, declared and accepted.
+
+    On by default (--no-room-combine turns it off). Same rule as drawing: a
+    run that failed its postflight is not combined. Never changes the
+    verdict's "ok" or the exit code -- the block carries its own status.
+    """
+    if not wanted:
+        return combine_step.skipped("--no-room-combine")
+    spec = manifest.get("room_combine")
+    if spec is None:
+        return combine_step.skipped("this release declares no room_combine")
+    if not verdict["ok"]:
+        return combine_step.skipped("the run is not a valid release")
+    _expose_pipeline()
+    print(combine_step.STEP_HEADER, flush=True)
+    block = run_step(spec, run_dir, combine_step.resolve_detector(spec, xmarva_root))
+    if block["status"] == combine_step.STATUS_OK:
+        logger.info("room combine: ok, %s pages, totals %s", block["pages"], json.dumps(block["totals"]))
+    else:
+        logger.error("room combine: %s -- %s", block["status"], block.get("reason"))
+    return block
+
+
 def explain(verdict: Dict[str, Any]) -> str:
     if verdict["ok"]:
         return f"{verdict['release']} {verdict['stage']}: ok"
@@ -568,19 +650,26 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=None, help="Also write the verdict here")
     parser.add_argument("--visualize", action="store_true",
                         help="Draw the run with scripts/visualize_bbox.py once it is accepted")
+    parser.add_argument("--no-room-combine", action="store_true",
+                        help="Skip the room-combine step (xmarva extents), which runs by default")
+    parser.add_argument("--xmarva-root", type=Path, default=None,
+                        help="Directory holding the room-combine detector, if not the manifest's root")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     manifest = load_manifest(args.manifest)
+    combine_wanted = not args.no_room_combine
 
     if args.verify_run is not None:
         verdict = verify_run(manifest, args.verify_run, args.adapter_root)
         logger.info(explain(verdict))
+        verdict["room_combine"] = combine_rooms(
+            manifest, verdict, args.verify_run, combine_wanted, args.xmarva_root)
         emit_report(verdict, args.out)
         draw_if_asked(verdict, args.verify_run, args.visualize)
         sys.exit(0 if verdict["ok"] else 1)
 
-    verdict = preflight(manifest, args.adapter_root)
+    verdict = preflight(manifest, args.adapter_root, combine_wanted, args.xmarva_root)
     logger.info(explain(verdict))
     if args.check or not verdict["ok"]:
         emit_report(verdict, args.out)
@@ -598,6 +687,8 @@ if __name__ == "__main__":
 
     verdict = verify_run(manifest, args.output, args.adapter_root)
     logger.info(explain(verdict))
+    verdict["room_combine"] = combine_rooms(
+        manifest, verdict, args.output, combine_wanted, args.xmarva_root)
     emit_report(verdict, args.out)
     draw_if_asked(verdict, args.output, args.visualize)
     sys.exit(0 if verdict["ok"] else 1)

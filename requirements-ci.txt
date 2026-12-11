@@ -1,0 +1,45 @@
+# What the default (non-`slow`) test suite needs, and nothing more.
+#
+# requirements.txt is the environment the release was MEASURED in: GPU torch
+# and paddlepaddle-gpu, neither installable on a CPU CI runner. The suite does
+# not need them. Measured 2026-11-19 by recording sys.modules after a full
+# `pytest -q` run: the third-party packages imported are PIL, cv2, fitz,
+# numpy, scipy, pandas, matplotlib, shapely, torch, ultralytics, yaml, tqdm,
+# huggingface_hub, omegaconf, dill, typeguard and their transitive
+# dependencies. PaddleOCR is never imported -- OCR runs only in `slow` tests
+# and in real runs.
+#
+# Every version here is the one requirements.txt pins, so CI and the measured
+# environment cannot drift apart. The single deliberate difference is
+# opencv-python-headless instead of opencv-python: a CI runner has no GUI
+# libraries, and the headless wheel is already pinned in requirements.txt too.
+#
+# This file installs no GPU wheel: the torch index below is the CPU build.
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+torch==2.10.0
+torchvision==0.25.0
+
+ultralytics==8.4.104
+supervision==0.27.0
+
+opencv-python-headless==4.13.0.92
+Pillow==12.1.0
+PyMuPDF==1.26.7
+
+numpy==2.2.6
+scipy==1.17.0
+pandas==2.3.3
+matplotlib==3.10.8
+shapely==2.1.2
+
+PyYAML==6.0.2
+tqdm==4.67.1
+huggingface-hub==0.36.0
+omegaconf==2.3.1
+iopath==0.1.10
+dill==0.4.0
+typeguard==4.4.4
+
+pytest==9.1.1

@@ -155,6 +155,103 @@ _LEGEND_HEADER_PATTERN = re.compile(
 )
 
 
+# Layout-sheet markers: logos, revision/reference tables and sheet reference
+# codes. Measured on the 48 GT pages of the shipped run (plan doc
+# xmarva_room_fallback_improvement_2026-12-09 sections 16-17): every xmarva room
+# box left on the Avi-on logo carries "Layout Done By" and/or "(Bluetooth)
+# Lighting Controls" in STEP 3's OCR (often noisy: "ayout Done By:", "ootho
+# Lighting Controls"); every one left on a revision table carries DATE, dates,
+# "ISSUED FOR ...", "REVISIONS" or "SHEET TITLE:". None of these passes
+# _is_excluded_token, so no zone ever covered them.
+#
+# Used ONLY by layout_marker_zones(), which the room-combine step
+# (deploy/combine_zones.py) adds to a page's saved zones for xmarva's boxes.
+# Neither _is_excluded_token nor compute_exclusion_zones consults them, so label
+# candidates and the zones that filter them are unchanged.
+#
+# Logo text forms a zone alone (a logo carries one or two of these tokens).
+_LAYOUT_STRONG_MARKER_PATTERN = re.compile(
+    r"(ayout\s*done\s*by|lighting\s*contro)",
+    re.IGNORECASE,
+)
+# Table fields and sheet codes form a zone only as a cluster of
+# min_cluster_tokens, like the pipeline's own generic tokens. A sheet code needs
+# a letter prefix and exactly two decimals ("E-201.00", "E2.00C"), so room
+# numbers such as "C-113" or "B105C" never match.
+_LAYOUT_FIELD_PATTERN = re.compile(
+    r"(^date:?$|issued\s+for|\brevisions?\b|submissions|sheet\s*title|"
+    r"^\d{1,2}[./]\d{1,2}[./]\d{2,4}$|^[A-Z]{1,2}-?\d{1,3}\.\d{2}[A-Z]?$)",
+    re.IGNORECASE,
+)
+
+
+# OCR splits the logo's "Lighting Controls" ("hoLighting", "Lighting"). Such a
+# fragment joins a logo cluster and widens its zone over the graphic between the
+# two text lines (measured: Masonic FLAT p001/p003), but never forms a zone alone.
+_LOGO_FRAGMENT_PATTERN = re.compile(r"lighting$", re.IGNORECASE)
+
+# Shared by the pipeline's zones and the layout-marker pass.
+_CLUSTER_RADIUS = 300
+_ZONE_PAD = 50
+
+
+def _cluster_by_proximity(detections: List["TextDetection"], radius: float) -> List[List["TextDetection"]]:
+    """Greedy single-link clustering: a token joins the first cluster holding a
+    member within `radius` on both axes (centroid to centroid)."""
+    clusters: list = []   # each entry = list of TextDetection
+    for det in detections:
+        # det.bbox is 4 corner points [[x,y],...], not flat (x,y,w,h) — use
+        # the existing quad-aware centroid helper (matches _bbox_distance,
+        # _same_line elsewhere in this file). The previous flat unpack
+        # crashed with "unsupported operand type(s) for //: 'list' and 'int'".
+        cx, cy = _centroid(det.bbox)
+        placed = False
+        for cluster in clusters:
+            for member in cluster:
+                mx, my = _centroid(member.bbox)
+                if abs(cx - mx) <= radius and abs(cy - my) <= radius:
+                    cluster.append(det)
+                    placed = True
+                    break
+            if placed:
+                break
+        if not placed:
+            clusters.append([det])
+    return clusters
+
+
+def _padded_bbox(cluster: List["TextDetection"], pad: int) -> Tuple[int, int, int, int]:
+    """The cluster's bounding rectangle, expanded by `pad` (clamped at 0)."""
+    xs = [p[0] for d in cluster for p in d.bbox]
+    ys = [p[1] for d in cluster for p in d.bbox]
+    return (max(0, min(xs) - pad), max(0, min(ys) - pad), max(xs) + pad, max(ys) + pad)
+
+
+def layout_marker_zones(
+    detections: List["TextDetection"], min_cluster_tokens: int = 3,
+) -> List[Tuple[int, int, int, int]]:
+    """Zones over logos and revision/reference tables, one marker family at a time.
+
+    Families are clustered apart so a logo and a neighbouring table never merge
+    into one rectangle over the drawing between them (measured: Bradley Fair
+    page000, a merged logo+revision cluster covered part of the MAIL ROOM).
+    """
+    logo = [d for d in detections
+            if _LAYOUT_STRONG_MARKER_PATTERN.search(d.text) or _LOGO_FRAGMENT_PATTERN.search(d.text)]
+    zones = [
+        _padded_bbox(cluster, _ZONE_PAD)
+        for cluster in _cluster_by_proximity(logo, _CLUSTER_RADIUS)
+        if any(_LAYOUT_STRONG_MARKER_PATTERN.search(d.text) for d in cluster)
+    ]
+    fields = [d for d in detections if _LAYOUT_FIELD_PATTERN.search(d.text)]
+    zones += [
+        _padded_bbox(cluster, _ZONE_PAD)
+        for cluster in _cluster_by_proximity(fields, _CLUSTER_RADIUS)
+        if len(cluster) >= min_cluster_tokens
+    ]
+    return zones
+
+
 def _is_excluded_token(text: str) -> bool:
     """Return True if the raw OCR text should never become a room candidate."""
     return bool(
@@ -218,7 +315,7 @@ def _group_titleblock_zones(
     pages corpus-wide have an exclusion zone covering >30% of page area.
 
     Reuses the same proximity radius as the token-level clustering above it
-    (`CLUSTER_RADIUS`) so "close enough to be one title strip" means the same
+    (`_CLUSTER_RADIUS`) so "close enough to be one title strip" means the same
     thing at both stages. Greedy single-link grouping, same structure as the
     token clustering: a zone joins a group if it is within `radius` of ANY
     existing member on both axes.
@@ -1326,9 +1423,7 @@ class MEPTextExtractor:
         if not excluded_dets:
             return []
 
-        # Simple greedy clustering by proximity (300px radius)
-        CLUSTER_RADIUS = 300
-        ZONE_PAD = 50
+        # Simple greedy clustering by proximity (_CLUSTER_RADIUS, 300px)
         # Panel schedules place their boilerplate fields (NEMA/DOUBLE LUG/etc.)
         # one text-line above their column-header row -- measured on 2 real,
         # independently-sourced sheets (E-3.3 UNIT P3A, E-3.1 UNIT P2A): the
@@ -1340,26 +1435,7 @@ class MEPTextExtractor:
         # _ELECTRICAL_SCHEDULE_FIELD_PATTERN, not BOM/title-block/street/IP
         # zones) comfortably clears the measured gap with margin.
         SCHEDULE_ZONE_PAD = 150
-        clusters: list = []   # each entry = list of TextDetection
-
-        for det in excluded_dets:
-            # det.bbox is 4 corner points [[x,y],...], not flat (x,y,w,h) — use
-            # the existing quad-aware centroid helper (matches _bbox_distance,
-            # _same_line elsewhere in this file). The previous flat unpack
-            # crashed with "unsupported operand type(s) for //: 'list' and 'int'".
-            cx, cy = _centroid(det.bbox)
-            placed = False
-            for cluster in clusters:
-                for member in cluster:
-                    mx, my = _centroid(member.bbox)
-                    if abs(cx - mx) <= CLUSTER_RADIUS and abs(cy - my) <= CLUSTER_RADIUS:
-                        cluster.append(det)
-                        placed = True
-                        break
-                if placed:
-                    break
-            if not placed:
-                clusters.append([det])
+        clusters = _cluster_by_proximity(excluded_dets, _CLUSTER_RADIUS)
 
         zones = []
         titleblock_zones = []
@@ -1379,15 +1455,8 @@ class MEPTextExtractor:
             is_schedule_cluster = any(
                 _ELECTRICAL_SCHEDULE_FIELD_PATTERN.search(d.text) for d in cluster
             )
-            pad = SCHEDULE_ZONE_PAD if is_schedule_cluster else ZONE_PAD
-            xs = [p[0] for d in cluster for p in d.bbox]
-            ys = [p[1] for d in cluster for p in d.bbox]
-            zone = (
-                max(0, min(xs) - pad),
-                max(0, min(ys) - pad),
-                max(xs) + pad,
-                max(ys) + pad,
-            )
+            pad = SCHEDULE_ZONE_PAD if is_schedule_cluster else _ZONE_PAD
+            zone = _padded_bbox(cluster, pad)
             # Title-block field clusters are collected separately: their union is
             # extended to the page edge below so the untexted logo corner abutting
             # them is covered. Generic BOM/street/note zones stay at their
@@ -1405,7 +1474,7 @@ class MEPTextExtractor:
         # docstring. Each spatially-coherent group is one real title-block
         # strip and gets extended independently; disjoint groups no longer
         # union into one page-spanning zone.
-        for group in _group_titleblock_zones(titleblock_zones, CLUSTER_RADIUS):
+        for group in _group_titleblock_zones(titleblock_zones, _CLUSTER_RADIUS):
             zones.append(_extend_titleblock_zone(
                 group, image_width, image_height,
                 self.config.extend_titleblock_zone_to_near_edge_only,

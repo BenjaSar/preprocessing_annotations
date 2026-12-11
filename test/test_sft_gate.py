@@ -10,7 +10,7 @@ import pytest
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root / "eval"))
 
-from sft_gate import apply_gate, load_reports, scored_report
+from sft_gate import apply_gate, load_reports, measured_noise_floor, scored_report
 
 TOLERANCE = 0.01
 
@@ -459,3 +459,101 @@ def test_every_member_s_fingerprint_is_checked():
 def test_the_gate_needs_a_candidate():
     with pytest.raises(ValueError):
         apply_gate([_report(0.570)], [], TOLERANCE)
+
+
+# --- measured noise floor ----------------------------------------------------
+
+
+def test_the_measured_floor_is_the_seed_reports_recall_range():
+    seeds = [_report(0.587), _report(0.601), _report(0.597)]
+
+    assert measured_noise_floor(seeds) == pytest.approx(0.601 - 0.587)
+
+
+def test_a_floor_cannot_be_measured_from_one_run():
+    """One run's spread is zero -- the exact failure a floor exists to stop."""
+    with pytest.raises(ValueError, match="at least two"):
+        measured_noise_floor([_report(0.6)])
+
+
+def test_a_band_that_only_beats_one_control_on_noise_fails_once_the_floor_is_measured():
+    """The 2026-12-01 audit case, on the values the artifacts hold.
+
+    rebaseline_1275 gated adapter_real_v1 against ONE control report
+    (base model + sft_label prompt) with no floor, and it passed. With the
+    five-seed base-model spread as the floor, the adapter band does not clear
+    the control: the prompt-vs-weights attribution was inside the noise.
+    Values: rebaseline_1275/replay_*_b1275.json and
+    separate_adapters/replay_adapter_real_v1_b1275_s*.json, baseline section.
+    """
+    control = [_report(0.6018704074816299)]
+    adapter_band = [_report(0.6112224448897795), _report(0.6072144288577155),
+                    _report(0.6105544422177689)]
+    base_seeds = [_report(r) for r in (0.5971943887775552, 0.5871743486973948,
+                                       0.6012024048096193, 0.5971943887775552,
+                                       0.5985303941215765)]
+
+    unfloored = apply_gate(control, adapter_band, TOLERANCE)
+    floored = apply_gate(control, adapter_band, TOLERANCE,
+                         noise_floor=measured_noise_floor(base_seeds))
+
+    assert unfloored["checks"]["recall_above_baseline_spread"]
+    assert not floored["checks"]["recall_above_baseline_spread"]
+    assert not floored["passed"]
+
+
+def _gate_cli(tmp_path, *args):
+    import subprocess
+
+    out = tmp_path / "verdict.json"
+    result = subprocess.run(
+        [sys.executable, str(project_root / "eval" / "sft_gate.py"), *args, "--out", str(out)],
+        capture_output=True, text=True,
+    )
+    return result, (json.loads(out.read_text()) if out.exists() else None)
+
+
+def _report_file(tmp_path, name, report):
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(report))
+    return str(path)
+
+
+def test_the_cli_measures_the_floor_and_records_where_it_came_from(tmp_path):
+    seeds = [_report_file(tmp_path, f"seed{i}", _report(r)) for i, r in enumerate((0.58, 0.60))]
+    control = _report_file(tmp_path, "control", _report(0.600))
+    candidate = _report_file(tmp_path, "candidate", _report(0.610))
+
+    result, verdict = _gate_cli(
+        tmp_path, "--baseline", control, "--candidate", candidate,
+        "--noise-floor-from", seeds[0], "--noise-floor-from", seeds[1],
+    )
+
+    assert verdict["noise_floor"] == pytest.approx(0.02)
+    assert verdict["noise_floor_source"] == seeds
+    assert result.returncode == 1  # .610 does not clear .600 + .02
+
+
+def test_the_cli_refuses_a_typed_and_a_measured_floor_together(tmp_path):
+    seeds = [_report_file(tmp_path, f"seed{i}", _report(r)) for i, r in enumerate((0.58, 0.60))]
+    control = _report_file(tmp_path, "control", _report(0.600))
+
+    result, verdict = _gate_cli(
+        tmp_path, "--baseline", control, "--candidate", control,
+        "--noise-floor", "0.01", "--noise-floor-from", seeds[0], "--noise-floor-from", seeds[1],
+    )
+
+    assert result.returncode == 2 and verdict is None
+    assert "not both" in result.stderr
+
+
+def test_a_typed_floor_still_works_and_is_marked_explicit(tmp_path):
+    """Backward compatible: chains that pass --noise-floor are unaffected."""
+    control = _report_file(tmp_path, "control", _report(0.600))
+    candidate = _report_file(tmp_path, "candidate", _report(0.610))
+
+    _, verdict = _gate_cli(tmp_path, "--baseline", control, "--candidate", candidate,
+                           "--noise-floor", "0.005")
+
+    assert verdict["noise_floor"] == 0.005 and verdict["noise_floor_source"] == "explicit"
+    assert verdict["passed"]

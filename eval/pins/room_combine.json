@@ -1,0 +1,54 @@
+{
+  "_why": "The shipped room-combine result, pinned against silent drift in the combine rule (deploy/combine_rooms.py), the zone filter, or the scorer (eval/room_combine_eval.py). Re-combining stored predictions does not run xmarva, so the expected drift is exactly zero: every count below is an integer and is compared exactly.",
+  "_determinism": "xmarva on CPU is bit-identical at a fixed thread count (two 58-page runs, 2026-12-09). Across thread counts it is not: the release path runs with OMP_NUM_THREADS=1 (set by paddle in the release process), the 2026-12-10 analysis run did not; 4 of 31 pages differed by <= 1e-4 in score and one near-tie swap, every count below identical. Stored predictions stand for a re-run at the same thread count.",
+  "run": "room_combine/repin_bccdee98f93d/run",
+  "code_fingerprint": "bccdee98f93d",
+  "predictions": "room_combine/repin_bccdee98f93d/run/room_combine/xmarva_predictions.json",
+  "_paths": "Relative to VLM/, beside the pipeline: run artifacts, not test fixtures.",
+  "measured_on": "2026-12-11",
+  "label": "room",
+  "score_threshold": 0.5,
+  "iou": 0.5,
+  "scope": "release: pages with a processed annotation (combine_rooms sources=(processed_annotations,), require_source), with the release's layout_marker_zones",
+  "gt_rooms": 1497,
+  "counts": {
+    "pipeline_label": {
+      "boxes": 1072,
+      "tp_boxes": 1004,
+      "tp_gt": 915
+    },
+    "xmarva_label": {
+      "boxes": 1250,
+      "tp_boxes": 1116,
+      "tp_gt": 981
+    },
+    "xmarva_extent": {
+      "boxes": 1250,
+      "tp_boxes": 895,
+      "tp_gt": 894
+    },
+    "combined_label": {
+      "boxes": 1670,
+      "tp_boxes": 1488,
+      "tp_gt": 1190
+    },
+    "combined_extent": {
+      "boxes": 1250,
+      "tp_boxes": 895,
+      "tp_gt": 894
+    }
+  },
+  "named_extent": {
+    "named_rooms_with_extent": 652,
+    "extent_on_own_gt_room": 567
+  },
+  "zone_filter": {
+    "room_boxes": 895,
+    "room_boxes_dropped": 0,
+    "non_room_boxes": 458,
+    "non_room_boxes_dropped": 103
+  },
+  "_derived": "combined label P .891 / R .795 / F1 .840; pipeline label .937 / .611 / .740; extent P .716 / R .597. Derived from the counts, not stored twice.",
+  "_run": "A hard-linked copy (cp -al) of adapter_real_v1_b1275 as produced by fingerprint bccdee98f93d, combined by release.py --verify-run on 2026-12-11 with input_render.pdf_annotations=false and layout_marker_zones=true: 31 pages rendered without PDF annotations, 17 with none. Every verdict total and all 48 pages of xmarva predictions equal the 2026-12-10 run on 0cc85419485e (room_combine/layout_e2e); only seconds_per_page differs. A copy, so re-producing the band (which overwrites VLM/adapter_real_v1_b1275) does not remove what this pin replays.",
+  "_superseded": "2026-12-09 pin (run images with annotations, saved zones only): combined label 1694/1483/1186, extent 1275/892/890, zone filter 892/0/492/109."
+}

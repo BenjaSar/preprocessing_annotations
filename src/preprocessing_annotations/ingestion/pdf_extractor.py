@@ -66,6 +66,19 @@ class PDFExtractor:
     def __init__(self, config: Optional[PDFConfig] = None):
         self.config = config or PDFConfig()
 
+    def render_page(self, page: "fitz.Page", annotations: bool = True) -> Image.Image:
+        """One page at the pipeline's scale (_page_scale), as a PIL image.
+
+        extract() renders every page image through this. annotations=False hides
+        the PDF's annotation layer (markups drawn over the sheet); only the
+        room-combine step asks for that (deploy/combine_render.py), as xmarva's
+        input. PyMuPDF renders annotations by default, so the default is the
+        same pixels the pipeline has always rendered.
+        """
+        scale = self._page_scale(page)
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), annots=annotations)
+        return Image.open(io.BytesIO(pix.tobytes("png")))
+
     def _page_scale(self, page: "fitz.Page") -> float:
         """Rasterization scale: the configured flat dpi, adjusted toward
         `config.min_longest_edge_px` depending on `config.enforce_min_edge_floor`.
@@ -191,14 +204,7 @@ class PDFExtractor:
 
             for page_num in pages:
                 try:
-                    page = doc[page_num]
-                    scale = self._page_scale(page)
-                    mat = fitz.Matrix(scale, scale)
-                    pix = page.get_pixmap(matrix=mat)
-
-                    # Convert to PIL Image
-                    img_data = pix.tobytes("png")
-                    image = Image.open(io.BytesIO(img_data))
+                    image = self.render_page(doc[page_num])
 
                     logger.debug(
                         f"Extracted page {page_num} from {pdf_path.name}: "

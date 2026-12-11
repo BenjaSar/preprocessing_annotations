@@ -117,6 +117,35 @@ def replay_page(
     )
 
 
+# Where the pipeline moves the image of a page it skipped: the page-type
+# triage and STEP 4's zero-room branch both move it out of images/
+# (orchestration/pipeline.py, `output_dir / "skipped_pages"`).
+SKIPPED_PAGES_DIR = "skipped_pages"
+
+
+def page_image_dir(run_dir: Path, annotation: Dict[str, Any]) -> Path:
+    """The directory that holds this page's image in a finished run.
+
+    The filter being replayed finds the image as image_dir/image_file
+    (sft_validator.prepare_sft_annotation) and, when it is absent, silently
+    skips every image-dependent step -- the low-ink filter keeps all rooms
+    rather than measuring them. A page STEP 4 skipped no longer has its image
+    in images/, so replaying it there ran a different filter than the run
+    did. Measured 2026-12-02 on control_band_seed31337: on
+    Building A-B_page003 the run's low-ink filter dropped all 27 rooms; the
+    image-less replay kept them, and a nameless one crashed the scorer. On
+    nine other runs the two agree to the digit, so this changes no pinned
+    number -- it makes the replay run the filter the pipeline ran.
+    """
+    images = run_dir / "images"
+    image_file = annotation.get("image_file")
+    if image_file and not (images / image_file).exists():
+        skipped = run_dir / SKIPPED_PAGES_DIR
+        if (skipped / image_file).exists():
+            return skipped
+    return images
+
+
 def replay_run(
     run_dir: Path, config: PipelineConfig, room_filter: RoomFilterConfig,
 ) -> Tuple[Dict[str, List[PredictedRoom]], Dict[str, int]]:
@@ -125,7 +154,10 @@ def replay_run(
     drops: Dict[str, int] = {}
     for path in sorted((run_dir / "annotations").glob("*.json")):
         key = page_key(path.name)
-        rooms[key], page_drops = replay_page(path, run_dir / "images", config, room_filter)
+        annotation = json.loads(path.read_text())
+        rooms[key], page_drops = replay_annotation(
+            annotation, page_image_dir(run_dir, annotation), config, room_filter
+        )
         for reason, count in page_drops.items():
             drops[reason] = drops.get(reason, 0) + count
     return rooms, drops

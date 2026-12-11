@@ -101,6 +101,32 @@ def _as_band(candidate: Any) -> List[Dict[str, Any]]:
     return [candidate] if isinstance(candidate, dict) else list(candidate)
 
 
+def measured_noise_floor(seed_reports: Sequence[Dict[str, Any]]) -> float:
+    """The run-to-run recall noise of reports that differ only by seed.
+
+    This is the number apply_gate's noise_floor docstring tells a caller to
+    "pass ... measured elsewhere" when the baseline side is a single run.
+    Until 2026-12-01 every chain had to copy it in by hand, and none did: the
+    adapter-vs-control gate in rebaseline_1275 ran against ONE control report
+    with no floor and passed. Re-gated with the five-seed base-model spread as
+    the floor, the same adapter band FAILS against that control -- the
+    prompt-vs-weights attribution had not cleared the noise. Deriving the
+    floor from the reports, rather than from a typed number, makes that
+    comparison impossible to skip quietly and impossible to mistype.
+
+    Scored exactly as the gate scores baselines (_overall, label recall), so
+    a floor and the baselines it guards cannot disagree about what recall is.
+    Refuses fewer than two reports: a spread of one run is zero, which is
+    precisely the failure a floor exists to prevent.
+    """
+    if len(seed_reports) < 2:
+        raise ValueError(
+            f"a noise floor needs at least two seed reports to measure a spread, "
+            f"got {len(seed_reports)}"
+        )
+    return _spread([_overall(report, RECALL) for report in seed_reports])["range"]
+
+
 def apply_gate(
     baselines: Sequence[Dict[str, Any]], candidate: Any, tolerance: float,
     min_rooms_lost: int = 2, noise_floor: float = 0.0,
@@ -395,6 +421,12 @@ if __name__ == "__main__":
                              "zero, so the recall check then passes on any positive "
                              "delta; pass the seed spread measured elsewhere as the "
                              "floor to compare a candidate against a single run.")
+    parser.add_argument("--noise-floor-from", type=Path, action="append", default=None,
+                        dest="noise_floor_from",
+                        help="Measure the floor instead of typing it: reports of runs "
+                             "that differ only by seed (repeat; at least two). The floor "
+                             "is their recall range, scored the same way as the baselines. "
+                             "Cannot be combined with --noise-floor.")
     parser.add_argument("--replay-section", default="baseline",
                         help="Which section of an eval/room_replay.py report to score "
                              "(default: baseline, i.e. replayed under current code). "
@@ -405,10 +437,30 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    reports = load_reports(list(args.baselines) + list(args.candidates), args.replay_section)
+    floor_paths = list(args.noise_floor_from or [])
+    if floor_paths and args.noise_floor != 0.0:
+        parser.error("pass --noise-floor or --noise-floor-from, not both")
+    # One load, so the floor's reports are held to the same one-kind rule as
+    # the baselines and candidates: a floor scored differently is refused.
+    reports = load_reports(
+        list(args.baselines) + list(args.candidates) + floor_paths, args.replay_section
+    )
     split = len(args.baselines)
-    verdict = apply_gate(reports[:split], reports[split:], args.tolerance,
-                         args.min_rooms_lost, args.noise_floor)
+    end = split + len(args.candidates)
+    if floor_paths:
+        noise_floor = measured_noise_floor(reports[end:])
+        noise_floor_source = [str(path) for path in floor_paths]
+    else:
+        noise_floor = args.noise_floor
+        noise_floor_source = "explicit" if args.noise_floor else None
+    if split == 1 and noise_floor == 0.0:
+        logging.warning(
+            "one baseline and no noise floor: the recall check passes on any positive "
+            "delta. Pass --noise-floor-from with seed reports to measure one."
+        )
+    verdict = apply_gate(reports[:split], reports[split:end], args.tolerance,
+                         args.min_rooms_lost, noise_floor)
+    verdict["noise_floor_source"] = noise_floor_source
     verdict["replay_section"] = args.replay_section
     emit_report(verdict, args.out)
     log_verdict(verdict, mlflow_config_from_args(args), args.out)

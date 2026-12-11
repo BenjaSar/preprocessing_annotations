@@ -2,7 +2,7 @@
   "name": "rooms-sft-real-v1",
   "_what": "One release of the room-annotation pipeline: which pipeline code, which fine-tuned adapter, and how that adapter must be asked. deploy/release.py reads this; nothing here is duplicated in code.",
 
-  "code_fingerprint": "f1aea0934b34",
+  "code_fingerprint": "bccdee98f93d",
   "_code_fingerprint": "sha256 over src/**/*.py, 12 hex. The band below was measured on THIS code; the 2026-10-28 merge fix moved every baseline ~.025, so a band from other code says nothing about this one.",
 
   "adapter": {
@@ -67,8 +67,48 @@
     "_summary_must_be_zero": "Tallies that mean the step ran but could not see its input. The extent step needs the run's source PDF, found from the page-image stem; a deployment that stages PDFs elsewhere produces zero extents and still exits 0. NOT listed here: pages_unreadable and a zero rooms_with_extent, which are properties of the input (a scanned or FLAT PDF carries no wall layers) rather than of the deployment."
   },
 
+  "room_combine": {
+    "_what": "The post-run step deploy/combine_step.py runs by default (--no-room-combine skips it): xmarva room boxes become the extents of the run's named rooms, by the pipeline's own zone and attach rules (deploy/combine_rooms.py). Decision 2026-12-09: xmarva is the extent source; the pipeline's vector-wall extent is not read by this step. Output: <run>/room_combine/; the verdict's room_combine block.",
+    "detector": {
+      "root": "../third_party",
+      "_root": "Relative to the repo root, like adapter.path. Override with --xmarva-root.",
+      "python": "xmarva_env/bin/python",
+      "repo": "xmarva-floorplan-detection",
+      "config": "configs/cascade_swin.py",
+      "checkpoint": "weights/cascade_swin_latest.pth",
+      "digests": {
+        "configs/cascade_swin.py": "a1d6cfbf8e72a56ff19d98d6c77fa919a91ca70400b6c33877edd46fc765929c",
+        "weights/cascade_swin_latest.pth": "21579d4f53a094abc524cf5e973beda6f41b1fd2de39c62aca3b84d93b088cbc"
+      },
+      "_digests": "Paths relative to repo. The config's _base_ files come from mmdet's own configs, pinned by the mmdet version below.",
+      "versions": {
+        "torch": "2.1.2+cpu",
+        "mmcv": "2.1.0",
+        "mmdet": "3.3.0"
+      },
+      "device": "cpu",
+      "cfg_options": [
+        "test_dataloader.dataset.pipeline.1.scale=(4000,2400)",
+        "model.test_cfg.rcnn.max_per_img=400"
+      ],
+      "_cfg_options": "The measured fallback configuration (plan/xmarva_room_fallback_improvement_2026-12-09.md sections 2 and 5): input scale was xmarva's weakness; 400 because a 300 cap was reached on 2 of the 48 GT pages.",
+      "source_commit": "6762195f1cdf6cbb57c826956603219883439088",
+      "_source_commit": "The xmarva-floorplan-detection commit the digests were taken from. Recorded, not checked: a deployment need not carry the repository's .git.",
+      "licence": "Code MIT (the repository's LICENSE). Weights trained on CubiCasa5k, CC BY-NC: non-commercial use only, per the user's decision of 2026-12-02."
+    },
+    "label": "room",
+    "score_threshold": 0.5,
+    "_score_threshold": "Best F1 of the measured sweep .5-.9 (plan section 11.4a); every higher cut lowered F1.",
+    "draw_max_side": 2400,
+  "input_render": {"pdf_annotations": false},
+  "_input_render": "Decision 2026-12-10: xmarva reads each page re-rendered from its source PDF with the annotation layer hidden (deploy/combine_render.py); a page without annotations, or whose PDF is not found, uses the run's image. On the 31 annotated GT pages this removed every logo box (plan section 16). The pipeline's own images are unchanged.",
+  "layout_marker_zones": true,
+  "_layout_marker_zones": "Decision 2026-12-10: also drop xmarva boxes in logo and revision/reference-table zones, built by the pipeline's layout_marker_zones() from each page's STEP 3 OCR tokens (plan section 17). The label path's zones are unchanged."
+  },
+
   "known_limits": {
     "label_recall": "~0.611 on the 13-document GT set; the band file holds the exact interval.",
+    "room_combine": "Measured 2026-12-10 on the 48 GT pages of adapter_real_v1_b1275 (fingerprint 0cc85419485e, seed 1234; release.py --verify-run on a hard-linked copy, room_combine/layout_e2e), re-produced unchanged 2026-12-11 on fingerprint bccdee98f93d (room_combine/repin_bccdee98f93d), eval/room_combine_eval.py: label match P .891 / R .795 / F1 .840 (pipeline alone .937 / .611 / .740); extent (IoU >= .5) P .716 / R .597; 567 of 1497 GT rooms get a name and a correct extent. Zones drop 103 boxes (81 saved, 22 logo/revision-table), none on a GT room. Before input_render and layout_marker_zones (2026-12-09): .875 / .792 / .832, extent .700 / .595. Optimistic: the scale and threshold were chosen on the same 48 pages. Only pages with a processed annotation are combined; pages set aside are listed as not combined. Corridors, kitchens and closets are the known gap (plan section 8). xmarva's run-to-run determinism on CPU is not yet measured. CPU cost: 44 s per page measured outside the release; 61 s per page through release.py, where paddle sets OMP_NUM_THREADS=1 and xmarva inherits it (pre-existing, also in the 2026-12-09 release run); 3.9 GB RSS. Rendering without annotations adds 39 s for 48 pages.",
     "room_extent": "PARTIAL, and a second output only. Measured on this release's own code with eval/room_extent_eval.py over adapter_real_v1_b1275_pincheck: 311 of 1072 rooms on 28 of 48 pages get an extent; 286 of 1497 GT rooms are matched at IoU >= .5 -- extent recall .191 at precision .920, against 0 for label boxes. Coverage is bounded by the input, not by tuning: extents come from a CAD PDF's own wall layers, so scanned and FLAT exports carry none (5 of 10 scored documents get zero). The label box remains each room's location.",
     "export_surface": "Extents reach the COCO export as per-annotation attributes (extent_bbox, extent_segmentation, extent_source), never as the annotation's own bbox or segmentation. The Label Studio export carries none: its regions are bound to the controls in a labeling config this repo does not hold, so a polygon there needs a project change first. The Qwen SFT exporter reads label boxes only -- training on extents would be a different task.",
     "_why_here": "A deployable unit that does not state what it cannot do gets deployed against the wrong expectation."

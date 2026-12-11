@@ -30,6 +30,7 @@ Then the real run:
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -70,6 +71,41 @@ def load_split(dataset_dir: Path, split: str) -> List[Dict[str, Any]]:
         examples.append({"messages": example["messages"]})
     logger.info("%s: %d examples from %s", split, len(examples), path)
     return examples
+
+
+def dataset_provenance(dataset_dirs: Sequence[Path]) -> Dict[str, Dict[str, str]]:
+    """SHA-256 of every split file this run trained or validated on, per dataset.
+
+    The shipped adapter's train_report.json recorded only the dataset
+    DIRECTORIES -- session-scratchpad paths that no longer exist -- so the
+    data that produced a released model could not be checked against anything
+    once they were gone (audit 2026-12-01). A digest pins the content: a
+    re-export can be proven identical, or proven not to be, instead of being
+    assumed.
+
+    Reads the JSONL files only, not the image tiles, so it costs one pass over
+    a few megabytes. A split that does not exist is simply absent.
+    """
+    provenance: Dict[str, Dict[str, str]] = {}
+    for dataset_dir in dataset_dirs:
+        digests = {}
+        for split in (TRAIN_SPLIT, VAL_SPLIT):
+            path = Path(dataset_dir) / f"{split}.jsonl"
+            if path.exists():
+                digests[split] = hashlib.sha256(path.read_bytes()).hexdigest()
+        provenance[str(dataset_dir)] = digests
+    return provenance
+
+
+def pipeline_code_fingerprint() -> str:
+    """The pipeline code this adapter was trained from, as runs record it.
+
+    Imported rather than recomputed, so it cannot disagree with the
+    code_fingerprint a pipeline run writes into pipeline_config.json.
+    """
+    from preprocessing_annotations.orchestration.code_fingerprint import source_fingerprint
+
+    return source_fingerprint()
 
 
 def load_datasets(dataset_dirs: Sequence[Path], split: str) -> List[Dict[str, Any]]:
@@ -291,6 +327,8 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         "model_id": registry[args.model],
         "adapter_dir": str(args.out),
         "datasets": [str(d) for d in args.datasets],
+        "dataset_digests": dataset_provenance(args.datasets),
+        "code_fingerprint": pipeline_code_fingerprint(),
         "train_examples": len(train_examples),
         "eval_examples": len(eval_examples),
         "dropped_overlong": {"train": train_overlong, "val": eval_overlong},

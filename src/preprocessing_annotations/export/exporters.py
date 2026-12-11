@@ -546,19 +546,14 @@ class COCOExporter:
         # Fix 6: Track all exclusion reasons for logging
         exclusion_log = []
 
-        # Remediation Fix #3: Load post_processing_summary to check for unresolved overlaps
-        summary_file = processed_dir.parent / "post_processing_summary.json"
-        bbox_overlap_issues = {}
-        if summary_file.exists():
-            try:
-                with open(summary_file) as f:
-                    summary = json.load(f)
-                for issue in summary.get("issue_details", []):
-                    if issue.get("issue_type") == "ValidationIssue" and "BBOX_OVERLAP" in str(issue.get("description", "")):
-                        image_name = issue.get("image", "")
-                        bbox_overlap_issues[image_name] = issue
-            except Exception as e:
-                logger.debug(f"COCOExporter: could not load post_processing_summary: {e}")
+        # No page-level BBOX_OVERLAP gate. One existed ("Remediation Fix #3")
+        # but read post_processing_summary.json from processed_dir.parent,
+        # which export_splits' per-split temp dir never has, so in pipeline
+        # runs it never fired. Measured 2026-12-02 on batch3: the 6 pages it
+        # would have removed carry adjacent rooms touching at box IoU .02-.26,
+        # valid data. Overlaps are resolved per room upstream
+        # (sft_validator._resolve_bbox_overlaps) and still reported by
+        # QualityChecker.
 
         # ── Phase 1: Collect all rooms to determine which categories are used ──
         all_file_data = []
@@ -578,19 +573,6 @@ class COCOExporter:
                     "reason": "sft_ready=False",
                     "rooms_dropped": len(ann.get("rooms", [])),
                 })
-                continue
-
-            # Remediation Fix #3: Skip images with unresolved BBOX_OVERLAP issues
-            if json_file.name in bbox_overlap_issues:
-                exclusion_log.append({
-                    "file": json_file.name,
-                    "reason": "unresolved BBOX_OVERLAP (geometry quality gate)",
-                    "rooms_dropped": len(ann.get("rooms", [])),
-                })
-                logger.warning(
-                    f"COCOExporter: skipping {json_file.name} due to unresolved bbox overlaps "
-                    f"(Remediation Fix #3 quality gate)"
-                )
                 continue
 
             image_file = ann.get("image_file", json_file.stem + ".png")
