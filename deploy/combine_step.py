@@ -17,8 +17,10 @@ What it does, after the run passed its postflight (deploy/release.py):
   4. checks each page's annotation was made in the image's own pixel space;
   5. combines the predictions with the run's final rooms (combine_rooms.py:
      zone filter -- plus the layout-marker zones with "layout_marker_zones":
-     true --, attach rule, unnamed rooms), only for pages with a processed
-     annotation -- the scope the combined result was measured on;
+     true, and the title strips found on the run's images with
+     "title_strip_zones": true --, attach rule, unnamed rooms), only for pages
+     with a processed annotation -- the scope the combined result was measured
+     on;
   6. draws one picture per combined page (box_drawing.py) on the run's image.
 
 Output goes to <run>/room_combine/ and nowhere else, built in
@@ -36,6 +38,7 @@ src/ on sys.path first (release._expose_pipeline).
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import time
@@ -48,6 +51,15 @@ from PIL import Image
 from file_digest import digest
 
 logger = logging.getLogger(__name__)
+
+# The environment this process started with, recorded before the pipeline is
+# imported. Importing it (combine_rooms -> ocr_extractor -> paddle) writes
+# OMP_NUM_THREADS=1 into this process when the variable is unset
+# (paddle/base/__init__.py); the detector, started after that import, used to
+# inherit it: 61 s a page through the release against 44 s outside it
+# (release.json known_limits). release.py imports this module before the
+# pipeline, and a test checks that order.
+LAUNCH_ENVIRONMENT = dict(os.environ)
 
 project_root = Path(__file__).parent.parent
 PREDICT_SCRIPT = project_root / "eval" / "xmarva_predict.py"
@@ -168,7 +180,8 @@ def run_predictor(
     Run from the detector's repository, as every measured run was: its configs
     inherit base files by relative path. Every box is kept (threshold 0) so the
     predictions file is the detector's whole answer; the room threshold is
-    applied by the combine rule.
+    applied by the combine rule. The detector gets LAUNCH_ENVIRONMENT, not
+    this process's current one, which the pipeline import has changed.
     """
     declared = spec["detector"]
     argv = [
@@ -182,7 +195,8 @@ def run_predictor(
         "--cfg-options", *declared["cfg_options"],
     ]
     with open(log_path, "w") as log:
-        return subprocess.run(argv, cwd=detector.repo, stdout=log, stderr=subprocess.STDOUT).returncode
+        return subprocess.run(argv, cwd=detector.repo, env=dict(LAUNCH_ENVIRONMENT),
+                              stdout=log, stderr=subprocess.STDOUT).returncode
 
 
 def check_page_spaces(run_dir: Path, final_dir: str, names: List[str]) -> None:
@@ -253,6 +267,12 @@ def stage_input(
     return work / INPUT_DIR, record
 
 
+def title_strip_images(spec: Dict[str, Any], run_dir: Path) -> Optional[Path]:
+    """Where the title strips are found: the run's images/, the predictions' pixel space,
+    when the release declares "title_strip_zones": true; otherwise None (no strips)."""
+    return run_dir / IMAGES_DIR if spec.get("title_strip_zones", False) else None
+
+
 def run_room_combine(
     spec: Dict[str, Any], run_dir: Path, detector: Detector,
     check: Callable[[Dict[str, Any], Detector], Dict[str, Any]] = check_detector,
@@ -294,7 +314,8 @@ def run_room_combine(
         check_page_spaces(run_dir, FINAL_DIR, sorted(predictions["pages"]))
         summary = combine_run(run_dir, predictions, spec["label"], spec["score_threshold"], partial,
                               sources=(FINAL_DIR,), require_source=True,
-                              layout_markers=spec.get("layout_marker_zones", False))
+                              layout_markers=spec.get("layout_marker_zones", False),
+                              title_strip_images=title_strip_images(spec, run_dir))
         combined = [n for n in sorted(predictions["pages"]) if n not in summary["pages_not_combined"]]
         pictures = _draw_pages(run_dir, partial, combined, spec["draw_max_side"])
     except Exception as exc:  # noqa: BLE001 -- any failure is reported in the verdict, never raised

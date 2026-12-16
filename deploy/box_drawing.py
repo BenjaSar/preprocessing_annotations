@@ -77,10 +77,12 @@ def combined_items(page: Dict[str, Any]) -> List[DrawnBox]:
 
 def combined_header(stem: str, page: Dict[str, Any]) -> str:
     counts = page["counts"]
+    zone_dropped = (counts["zone_dropped"] + counts.get("layout_zone_dropped", 0)
+                    + counts.get("title_strip_dropped", 0))
     return (f"{stem} | named rooms {counts['rooms']}: {counts['rooms_with_extent']} with extent (blue), "
             f"{counts['rooms'] - counts['rooms_with_extent']} label only (grey) | "
             f"unnamed rooms {counts['unnamed_rooms']} (orange) | "
-            f"zone-dropped boxes {counts['zone_dropped'] + counts.get('layout_zone_dropped', 0)}")
+            f"zone-dropped boxes {zone_dropped}")
 
 
 def draw_combined_page(image_path: Path, page: Dict[str, Any], max_side: int, out_path: Path) -> None:

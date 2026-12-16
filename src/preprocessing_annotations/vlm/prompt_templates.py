@@ -38,6 +38,25 @@ def build_json_array_system_prompt() -> str:
     return _JSON_ARRAY_SYSTEM_PROMPT
 
 
+# The page-type call asks for ONE JSON object (build_page_type_prompt_unsloth).
+# Under the array system message above, seed 31337 answered "[]" on every one
+# of 14 measured pages; under this object form -- the array message with
+# "array" made "object" and '[' made '{', nothing else -- it answered a page
+# type on all 14 (page_type_probe/sysprompt_{array,object}.json, 2026-12-15).
+_JSON_OBJECT_SYSTEM_PROMPT = (
+    "You are a floor plan annotation expert. "
+    "Output ONLY a valid JSON object. "
+    "Begin your response with '{'. "
+    "No greetings, explanations, or text before or after the JSON object. "
+    "No markdown."
+)
+
+
+def build_json_object_system_prompt() -> str:
+    """System prompt for a local-backend call that asks for one JSON object."""
+    return _JSON_OBJECT_SYSTEM_PROMPT
+
+
 _CLAUDE_ROOM_PROMPT = """Analyze this architectural floor plan and identify all rooms and spaces.
 
 For each room or space visible, return a JSON object with:
@@ -427,6 +446,7 @@ def _hash(text: str) -> str:
 
 PROMPT_VERSIONS = {
     "build_json_array_system_prompt": _hash(_JSON_ARRAY_SYSTEM_PROMPT),
+    "build_json_object_system_prompt": _hash(_JSON_OBJECT_SYSTEM_PROMPT),
     "build_room_prompt_claude": _hash(_CLAUDE_ROOM_PROMPT),
     "build_room_prompt_qwen": _hash(_QWEN_ROOM_PROMPT),
     "build_window_prompt": _hash(_WINDOW_PROMPT),

@@ -1,11 +1,11 @@
 {
   "_why": "The shipped room-combine result, pinned against silent drift in the combine rule (deploy/combine_rooms.py), the zone filter, or the scorer (eval/room_combine_eval.py). Re-combining stored predictions does not run xmarva, so the expected drift is exactly zero: every count below is an integer and is compared exactly.",
-  "_determinism": "xmarva on CPU is bit-identical at a fixed thread count (two 58-page runs, 2026-12-09). Across thread counts it is not: the release path runs with OMP_NUM_THREADS=1 (set by paddle in the release process), the 2026-12-10 analysis run did not; 4 of 31 pages differed by <= 1e-4 in score and one near-tie swap, every count below identical. Stored predictions stand for a re-run at the same thread count.",
-  "run": "room_combine/repin_bccdee98f93d/run",
-  "code_fingerprint": "bccdee98f93d",
-  "predictions": "room_combine/repin_bccdee98f93d/run/room_combine/xmarva_predictions.json",
+  "_determinism": "xmarva on CPU is bit-identical at a fixed thread count (two 58-page runs, 2026-12-09). Across thread counts it is not: the release path runs with OMP_NUM_THREADS=1 (set by paddle in the release process), the 2026-12-10 analysis run did not; 4 of 31 pages differed by <= 1e-4 in score and one near-tie swap, every count below identical. Stored predictions stand for a re-run at the same thread count. Since 2026-12-15 the release gives xmarva the launch environment (combine_step.LAUNCH_ENVIRONMENT), so the thread count is the library default. Re-run that way on 2026-12-15 (all 48 pages, release.py --verify-run): 11 boxes on 10 pages differ by <= 1e-4 in score or <= 0.1 px, every count below identical. The predictions stored since 2026-12-16 were made at the library default; against the OMP_NUM_THREADS=1 predictions they replace, 11 boxes on 10 pages differ: every room box by <= 1e-4 in score and <= 0.1 px, and one wall box (not read by the release) by .055 in score.",
+  "run": "room_combine/repin_3d5b6ad55f57/run",
+  "code_fingerprint": "3d5b6ad55f57",
+  "predictions": "room_combine/repin_3d5b6ad55f57/run/room_combine/xmarva_predictions.json",
   "_paths": "Relative to VLM/, beside the pipeline: run artifacts, not test fixtures.",
-  "measured_on": "2026-12-11",
+  "measured_on": "2026-12-16",
   "label": "room",
   "score_threshold": 0.5,
   "iou": 0.5,
@@ -49,6 +49,6 @@
     "non_room_boxes_dropped": 103
   },
   "_derived": "combined label P .891 / R .795 / F1 .840; pipeline label .937 / .611 / .740; extent P .716 / R .597. Derived from the counts, not stored twice.",
-  "_run": "A hard-linked copy (cp -al) of adapter_real_v1_b1275 as produced by fingerprint bccdee98f93d, combined by release.py --verify-run on 2026-12-11 with input_render.pdf_annotations=false and layout_marker_zones=true: 31 pages rendered without PDF annotations, 17 with none. Every verdict total and all 48 pages of xmarva predictions equal the 2026-12-10 run on 0cc85419485e (room_combine/layout_e2e); only seconds_per_page differs. A copy, so re-producing the band (which overwrites VLM/adapter_real_v1_b1275) does not remove what this pin replays.",
+  "_run": "A hard-linked copy (cp -al) of adapter_real_v1_b1275 as produced by fingerprint 3d5b6ad55f57, combined by release.py --verify-run on 2026-12-16 with input_render.pdf_annotations=false, layout_marker_zones=true and title_strip_zones=true: 31 pages rendered without PDF annotations, 17 with none, 0 boxes dropped by the title strip. Every verdict total equals the 2026-12-11 run on bccdee98f93d (room_combine/repin_bccdee98f93d). A copy, so re-producing the band (which overwrites VLM/adapter_real_v1_b1275) does not remove what this pin replays.",
   "_superseded": "2026-12-09 pin (run images with annotations, saved zones only): combined label 1694/1483/1186, extent 1275/892/890, zone filter 892/0/492/109."
 }

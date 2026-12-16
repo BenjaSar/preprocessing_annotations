@@ -37,9 +37,12 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--layout-markers", action="store_true",
                         help="also drop boxes in logo / revision-table zones, as the release does")
+    parser.add_argument("--title-strips", action="store_true",
+                        help="also drop boxes in title strips found on <run>/images, as the release does")
     args = parser.parse_args()
     summary = combine_run(args.run, json.loads(args.predictions.read_text()), args.label,
-                          args.score_threshold, args.out, layout_markers=args.layout_markers)
+                          args.score_threshold, args.out, layout_markers=args.layout_markers,
+                          title_strip_images=args.run / "images" if args.title_strips else None)
     print(json.dumps(summary["totals"]))
 
 

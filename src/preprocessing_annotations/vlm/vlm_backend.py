@@ -24,6 +24,7 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional, Union, Tuple
 from pathlib import Path
 import json
+import re
 import base64
 import io
 
@@ -1731,28 +1732,46 @@ class UnslothQwenBackend(VLMBackend):
         prompt = prompt_templates.build_page_type_prompt_unsloth()
         try:
             text = self._generate_for_image(
-                resized, prompt, self.config.page_type_max_new_tokens
+                resized, prompt, self.config.page_type_max_new_tokens,
+                system_prompt=prompt_templates.build_json_object_system_prompt(),
             )
         except Exception as e:
             logger.warning(f"classify_page_type: generation failed: {e}")
             return {"page_type": "other", "rationale": f"generation failed: {e}"}
         return self._parse_page_type_response(text)
 
-    @staticmethod
-    def _parse_page_type_response(response_text: str) -> Dict[str, Any]:
+    # The page-type prompt puts "page_type" first. Measured raw answers
+    # (eval/page_type_raw_text.py) whose JSON did not parse still carried that
+    # field whole: a rationale with an unbalanced quote, or an answer cut at
+    # page_type_max_new_tokens inside the rationale. Such an answer keeps its
+    # page_type and gets this rationale instead of the unreadable one.
+    PAGE_TYPE_FIELD_ONLY_RATIONALE = "rationale not parseable; page_type read from its own field"
+    _PAGE_TYPE_FIELD = re.compile(r'"page_type"\s*:\s*"([^"]*)"')
+
+    @classmethod
+    def _parse_page_type_response(cls, response_text: str) -> Dict[str, Any]:
         """Parse classify_page_type's JSON response. Falls back to
         {"page_type": "other", ...} on any parse failure or an
         unrecognized page_type value -- never raises, never returns a
-        page_type outside prompt_templates.PAGE_TYPE_CATEGORIES."""
-        import re
+        page_type outside prompt_templates.PAGE_TYPE_CATEGORIES.
 
+        When the object does not parse, the page_type field alone is read
+        (see PAGE_TYPE_FIELD_ONLY_RATIONALE); without that field the
+        fallbacks are unchanged."""
         match = re.search(r"\{.*\}", response_text, re.DOTALL)
-        if not match:
-            return {"page_type": "other", "rationale": "unparseable response"}
-        try:
-            data = json.loads(match.group(0))
-        except (json.JSONDecodeError, TypeError):
-            return {"page_type": "other", "rationale": "invalid JSON"}
+        data: Optional[Dict[str, Any]] = None
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+                data = parsed if isinstance(parsed, dict) else None
+            except (json.JSONDecodeError, TypeError):
+                data = None
+        if data is None:
+            field = cls._PAGE_TYPE_FIELD.search(response_text)
+            if field is None:
+                return {"page_type": "other",
+                        "rationale": "invalid JSON" if match else "unparseable response"}
+            data = {"page_type": field.group(1), "rationale": cls.PAGE_TYPE_FIELD_ONLY_RATIONALE}
         page_type = data.get("page_type")
         if page_type not in prompt_templates.PAGE_TYPE_CATEGORIES:
             return {
@@ -1828,12 +1847,15 @@ class UnslothQwenBackend(VLMBackend):
         return self._parse_door_response(text, width, height)
 
     def _generate_for_image(
-        self, image: Any, prompt: str, max_new_tokens: int
+        self, image: Any, prompt: str, max_new_tokens: int,
+        system_prompt: Optional[str] = None,
     ) -> str:
-        """Run deterministic generation for one image+prompt; return text."""
+        """Run deterministic generation for one image+prompt; return text.
+
+        system_prompt: see _encode_image_prompt (None = the JSON-array one)."""
         import torch
 
-        inputs = self._encode_image_prompt(image, prompt)
+        inputs = self._encode_image_prompt(image, prompt, system_prompt)
         self._seed_generation()
         with torch.no_grad():
             output_ids = self.model.generate(
@@ -1846,15 +1868,20 @@ class UnslothQwenBackend(VLMBackend):
         torch.cuda.empty_cache()
         return text
 
-    def _encode_image_prompt(self, image: Any, prompt: str) -> Any:
-        """Build tokenized model inputs for one image + text prompt."""
+    def _encode_image_prompt(self, image: Any, prompt: str, system_prompt: Optional[str] = None) -> Any:
+        """Build tokenized model inputs for one image + text prompt.
+
+        system_prompt defaults to the JSON-array message every detection call
+        sends; a call that asks for another output shape passes its own."""
+        if system_prompt is None:
+            system_prompt = prompt_templates.build_json_array_system_prompt()
         messages = [
             {
                 "role": "system",
                 "content": [
                     {
                         "type": "text",
-                        "text": prompt_templates.build_json_array_system_prompt()
+                        "text": system_prompt
                     }
                 ]
             },

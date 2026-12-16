@@ -17,6 +17,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "eval"))
 sys.path.insert(0, str(PROJECT_ROOT / "deploy"))
 
 from combine_rooms import FINAL_DIR, combine_run  # noqa: E402
+from combine_step import title_strip_images  # noqa: E402
 from release import load_manifest  # noqa: E402
 
 PIN_PATH = PROJECT_ROOT / "eval" / "pins" / "room_combine.json"
@@ -68,9 +69,11 @@ def test_re_combining_the_shipped_run_reproduces_every_pinned_count(tmp_path):
     on_images = {p.name for p in (run / "images").iterdir()}
     predictions = {**predictions, "pages": {k: v for k, v in predictions["pages"].items() if k in on_images}}
 
+    spec = load_manifest()["room_combine"]
     combine_run(run, predictions, pin["label"], pin["score_threshold"], tmp_path / "combined",
                 sources=(FINAL_DIR,), require_source=True,
-                layout_markers=load_manifest()["room_combine"].get("layout_marker_zones", False))
+                layout_markers=spec.get("layout_marker_zones", False),
+                title_strip_images=title_strip_images(spec, run))
     report = evaluate(tmp_path / "combined", predictions, run / "images", RoomGtEvalConfig().gt_coco_path,
                       pin["label"], pin["score_threshold"], pin["iou"], 300, tmp_path / "eval")
 

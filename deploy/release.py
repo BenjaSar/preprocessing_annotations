@@ -62,6 +62,7 @@ sys.path.insert(0, str(project_root / "eval"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 import combine_step  # noqa: E402
+import gpu_lock  # noqa: E402
 from file_digest import CHUNK, digest  # noqa: E402,F401  (both were defined here; kept importable)
 from report_io import emit_report  # noqa: E402
 
@@ -679,8 +680,11 @@ if __name__ == "__main__":
         parser.error("--input and --output are required to run (or pass --check)")
 
     command = build_command(manifest, args.input, args.output, args.adapter_root)
-    logger.info("running %s", " ".join(command["argv"]))
-    result = subprocess.run(command["argv"], env=command["env"])
+    # Only the pipeline uses the GPU; the room-combine step below is CPU-only
+    # and runs after the lock is released.
+    with gpu_lock.held(gpu_lock.lock_path_of(manifest)):
+        logger.info("running %s", " ".join(command["argv"]))
+        result = subprocess.run(command["argv"], env=command["env"])
     if result.returncode != 0:
         logger.error("pipeline exited %s", result.returncode)
         sys.exit(result.returncode)

@@ -24,6 +24,25 @@ Exit 0 means the release is intact. Exit 1 names the field that disagrees.
 
 Weights staged somewhere else: `--adapter-root /mnt/models`. No manifest edit.
 
+### GPU lock (`release.json` `gpu_lock`)
+
+The machine has one GPU, shared by this release and the research chains. A release run
+started while a chain held the GPU died loading the model (`ValueError: Some modules are
+dispatched on the CPU or the disk`, job 5a5a2511, 2026-12-11). In run mode `release.py` now
+takes the same `flock` the chains take (`deploy/gpu_lock.py`):
+
+| Case | What happens |
+|---|---|
+| Lock free | taken for the pipeline subprocess only; released before the CPU-only room-combine step |
+| Lock held | logs `waiting for the GPU lock <path>: another GPU job holds it`, blocks, then `GPU lock <path> acquired after <s>s` |
+| `gpu_lock` absent from `release.json` | no lock, as before |
+| `--check`, `--verify-run` | no lock (no GPU) |
+
+The wait counts toward the caller's timeout (the service's 12 h run limit). A process that
+already holds the lock must not start a release run: it would wait on itself. No chain does.
+Verified live 2026-12-14: a service job submitted while the lock was held waited 81.6 s, then
+ran and passed.
+
 ### `--visualize`
 
 `scripts/visualize_bbox.py` can draw any finished run and, from a terminal, nothing
@@ -151,18 +170,26 @@ Decisions 2026-12-10 (plan sections 16–17), both declared in `release.json` `r
   `layout_zone_dropped`. The label path never calls it: its zones and candidates are unchanged.
   A page without saved tokens keeps its saved zones only and is listed in
   `pages_without_ocr_tokens`.
+- `title_strip_zones: true` — boxes are also dropped in title strips (`title_strip.py`): around each
+  layout-field zone (the field family of `layout_marker_zones()`: DATE, ISSUED FOR, REVISIONS, sheet
+  codes), the band from the nearest page edge to the sheet's interior frame line — a full-span ink
+  run (`TABLE_BORDER_MAX_WIDTH_FRAC` of the page, ink ≤ `ink_binarise_max`), skipping the sheet
+  border; no interior line or a band reaching the page centre gives no strip. Found on the run's
+  `images/`, counted apart as `title_strip_dropped`, saved per page as `title_strip_zones`. It
+  covers title-block cells no text marks (747 3rd Ave E-201: 4 boxes). A page without saved tokens
+  gets no strip and is listed in `pages_without_ocr_tokens`; a missing page image fails the step.
 
-A release that declares neither key behaves as before (the run's `images/`, saved zones only).
+A release that declares none of these keys behaves as before (the run's `images/`, saved zones only).
 
 | | |
 |---|---|
 | Configured by | `release.json` `room_combine`: detector paths, config and weights by sha256, library versions, `cfg_options` (4000×2400, `max_per_img` 400), label `room`, score ≥ .5 |
 | Preflight | the detector's interpreter exists, its config and weights match their digests, torch/mmcv/mmdet are the pinned versions. Fails the whole preflight, before the GPU is spent. `--no-room-combine` leaves it out |
-| Output | `<run>/room_combine/`: `<stem>.json` per page with a processed annotation (rooms with `label_bbox` + `extent` or `null`, `unnamed_rooms`, `exclusion_zones`, `layout_zones`, `counts`), `summary.json`, `overview/<stem>.png`, `xmarva_predictions.json`, `xmarva.log`, `input_render.json`. The staged render is deleted once xmarva has read it. Built in `room_combine.partial/` and renamed when complete; removed on failure |
+| Output | `<run>/room_combine/`: `<stem>.json` per page with a processed annotation (rooms with `label_bbox` + `extent` or `null`, `unnamed_rooms`, `exclusion_zones`, `layout_zones`, `title_strip_zones`, `counts`), `summary.json`, `overview/<stem>.png`, `xmarva_predictions.json`, `xmarva.log`, `input_render.json`. The staged render is deleted once xmarva has read it. Built in `room_combine.partial/` and renamed when complete; removed on failure |
 | Verdict | `room_combine`: `status` `ok` / `failed` / `skipped` + `reason`, totals, `pages_not_combined`, `input_render` (pages per input, seconds), `pages_without_ocr_tokens`, `pages_set_aside` (the run's `skipped_pages/`), `detector_ran` (false when every page was set aside: xmarva is not started and the result has 0 pages), timing. **Never changes `ok` or the exit code** |
 | Not touched | `processed_annotations/`, `coco/`, the Label Studio export: the SFT exporter and the exports read exactly what they read before |
 | Cost | ~44 s CPU per page, 3.9 GB RSS (measured 2026-12-09, 58 pages in 42 m 41 s) |
-| Measured | 48 GT pages of `adapter_real_v1_b1275`: label P .875 / R .792 / F1 .832 (pipeline alone .937 / .611 / .740); extent P .700 / R .595. Pinned by count in `eval/pins/room_combine.json` (`test/test_room_combine_pin.py`) |
+| Measured | 48 GT pages, fingerprint `3d5b6ad55f57`: label P .891 / R .795 / F1 .840 (pipeline alone .937 / .611 / .740); extent P .716 / R .597. Pinned by count in `eval/pins/room_combine.json` (`test/test_room_combine_pin.py`). Reproduced count-for-count by a run through the service API on 2026-12-14 (plan §20) |
 | Determinism | two independent xmarva runs over the same 58 pages wrote bit-identical predictions |
 | Licence | weights CC BY-NC (trained on CubiCasa5k): non-commercial use only |
 

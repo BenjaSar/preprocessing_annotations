@@ -15,7 +15,11 @@ Per page:
      (layout_markers), by the same rule in the page's layout-marker zones:
      logos and revision/reference tables, built by the pipeline's
      layout_marker_zones() from the page's STEP 3 OCR tokens (decision
-     2026-12-10). Each pass has its own count;
+     2026-12-10); then, when asked (title_strip_images), by the same rule in
+     the page's title strips: the band between a page edge and the sheet's
+     interior frame line around the page's layout-field zones
+     (title_strip.py), for title-block cells no text marks. Each pass has its
+     own count;
   3. attach: a room takes the smallest kept box containing its label-box
      centre, only when no other room label lands in that box -- the
      pipeline's attach rule (room_extent_step.assign_extents), fed xmarva
@@ -55,6 +59,7 @@ from preprocessing_annotations.automation.sft_validator import (
 )
 from preprocessing_annotations.ingestion.ocr_extractor import TextDetection, layout_marker_zones
 from preprocessing_annotations.orchestration.room_extent_step import assign_extents
+from title_strip import field_anchor_zones, title_strip_zones
 
 EXTENT_SOURCE = "xmarva"
 FINAL_DIR = "processed_annotations"
@@ -99,11 +104,11 @@ def split_by_zones(
     return kept, dropped
 
 
-def layout_zones_for(run_dir: Path, stem: str) -> Optional[List[List[float]]]:
-    """Logo and revision/reference-table zones from the page's STEP 3 OCR tokens.
+def page_tokens(run_dir: Path, stem: str) -> Optional[List[TextDetection]]:
+    """The page's STEP 3 OCR tokens.
 
     None when the run kept no tokens for the page (no annotations/ file, or one
-    written before the tokens were saved): those pages get the saved zones only.
+    written before the tokens were saved).
     """
     path = Path(run_dir) / PRE_STEP4_DIR / f"{stem}.json"
     if not path.is_file():
@@ -111,24 +116,49 @@ def layout_zones_for(run_dir: Path, stem: str) -> Optional[List[List[float]]]:
     tokens = json.loads(path.read_text()).get(OCR_TOKENS_KEY)
     if tokens is None:
         return None
-    detections = [TextDetection(bbox=t["bbox"], text=t["text"], confidence=t.get("confidence", 0.0))
-                  for t in tokens]
+    return [TextDetection(bbox=t["bbox"], text=t["text"], confidence=t.get("confidence", 0.0))
+            for t in tokens]
+
+
+def layout_zones_for(run_dir: Path, stem: str) -> Optional[List[List[float]]]:
+    """Logo and revision/reference-table zones from the page's STEP 3 OCR tokens.
+
+    None without tokens (page_tokens): those pages get the saved zones only.
+    """
+    detections = page_tokens(run_dir, stem)
+    if detections is None:
+        return None
     return [list(zone) for zone in layout_marker_zones(detections)]
 
 
+def title_strip_zones_for(run_dir: Path, stem: str, image_path: Path) -> Optional[List[List[float]]]:
+    """The page's title strips (title_strip.py), anchored on its layout-field zones.
+
+    None without tokens (page_tokens); [] when no strip forms. A missing or
+    unreadable image raises: a page must never pass unfiltered in silence.
+    """
+    detections = page_tokens(run_dir, stem)
+    if detections is None:
+        return None
+    return title_strip_zones(image_path, field_anchor_zones(detections))
+
+
 def applied_zones(page: Dict[str, Any]) -> List[Sequence[float]]:
-    """Every zone a combined page was filtered by: the saved zones, then the layout-marker zones."""
-    return list(page.get("exclusion_zones") or []) + list(page.get("layout_zones") or [])
+    """Every zone a combined page was filtered by: the saved zones, the layout-marker zones, the title strips."""
+    return (list(page.get("exclusion_zones") or []) + list(page.get("layout_zones") or [])
+            + list(page.get("title_strip_zones") or []))
 
 
 def combine_page(
     zones: Optional[Sequence[Sequence[float]]], rooms: Sequence[Dict[str, Any]],
     boxes: Sequence[Dict[str, Any]], layout_zones: Optional[Sequence[Sequence[float]]] = None,
+    title_strip_zones: Optional[Sequence[Sequence[float]]] = None,
 ) -> Dict[str, Any]:
     """One page: its exclusion zones (None = unknown), final rooms, kept-class xmarva boxes,
-    and its layout-marker zones (None = not computed)."""
+    its layout-marker zones and its title strips (None = not computed)."""
     kept, dropped = split_by_zones(boxes, zones)
     kept, layout_dropped = split_by_zones(kept, layout_zones)
+    kept, strip_dropped = split_by_zones(kept, title_strip_zones)
     label_boxes = [r["coordinates"]["bbox"] for r in rooms]
     faces = [shapely_box(*b["bbox"]) for b in kept]
     chosen = assign_extents(faces, label_boxes)
@@ -150,11 +180,13 @@ def combine_page(
     return {
         "exclusion_zones": zones,
         "layout_zones": layout_zones,
+        "title_strip_zones": title_strip_zones,
         "rooms": named,
         "unnamed_rooms": unnamed,
         "counts": {
             "xmarva_boxes": len(boxes), "zone_dropped": len(dropped),
-            "layout_zone_dropped": len(layout_dropped), "kept": len(kept),
+            "layout_zone_dropped": len(layout_dropped),
+            "title_strip_dropped": len(strip_dropped), "kept": len(kept),
             "rooms": len(named), "rooms_with_extent": len(attached),
             "unnamed_rooms": len(unnamed),
             "unnamed_with_labels_inside": sum(r["labels_inside"] > 0 for r in unnamed),
@@ -179,15 +211,17 @@ def page_inputs(
 def combine_run(
     run_dir: Path, predictions: Dict[str, Any], label: str, threshold: float, out: Path,
     sources: Sequence[str] = ALL_SOURCES, require_source: bool = False,
-    layout_markers: bool = False,
+    layout_markers: bool = False, title_strip_images: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Combine every page of the predictions; write one JSON per page and a summary.
 
     With `require_source`, a page none of `sources` holds is not combined: it is
     listed under "pages_not_combined" instead of being written unfiltered.
     With `layout_markers`, each page is also filtered by its layout-marker zones
-    (layout_zones_for); a combined page without OCR tokens is listed under
-    "pages_without_ocr_tokens".
+    (layout_zones_for); with `title_strip_images`, the directory holding the
+    pages' images in the predictions' pixel space, also by its title strips
+    (title_strip_zones_for). With either, a combined page without OCR tokens is
+    listed under "pages_without_ocr_tokens".
     """
     unknown = [s for s in sources if s not in _ROOMS_KEY]
     if unknown:
@@ -205,10 +239,13 @@ def combine_run(
             continue
         zones_sources[str(source)] = zones_sources.get(str(source), 0) + 1
         layout = layout_zones_for(run_dir, stem) if layout_markers else None
-        if layout_markers and layout is None:
+        strips = (title_strip_zones_for(run_dir, stem, Path(title_strip_images) / name)
+                  if title_strip_images is not None else None)
+        if (layout_markers and layout is None) or (title_strip_images is not None and strips is None):
             without_tokens.append(name)
         boxes = [b for b in page_boxes if b["label"] == label and b["score"] >= threshold]
-        page = {"image_file": name, "zones_source": source, **combine_page(zones, rooms, boxes, layout)}
+        page = {"image_file": name, "zones_source": source,
+                **combine_page(zones, rooms, boxes, layout, strips)}
         (out / f"{stem}.json").write_text(json.dumps(page, indent=1))
         for key, value in page["counts"].items():
             totals[key] = totals.get(key, 0) + value
@@ -220,7 +257,9 @@ def combine_run(
     }
     if require_source:
         summary["pages_not_combined"] = not_combined
-    if layout_markers:
+    if title_strip_images is not None:
+        summary["title_strip_images"] = str(title_strip_images)
+    if layout_markers or title_strip_images is not None:
         summary["pages_without_ocr_tokens"] = without_tokens
     (out / SUMMARY_FILE).write_text(json.dumps(summary, indent=1))
     return summary

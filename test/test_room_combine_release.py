@@ -348,6 +348,71 @@ def test_the_predictor_the_step_runs_is_the_one_that_exists():
     assert combine_step.PREDICT_SCRIPT.is_file()
 
 
+# --- the detector's environment -------------------------------------------------
+
+def _record_predictor_call(monkeypatch, returncode=0):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(kwargs)
+        return type("Completed", (), {"returncode": returncode})()
+
+    monkeypatch.setattr(combine_step.subprocess, "run", fake_run)
+    return calls
+
+
+def _run_predictor(tmp_path):
+    return combine_step.run_predictor(SPEC, DETECTOR, tmp_path, tmp_path / "p.json", tmp_path / "x.log")
+
+
+def test_the_detector_gets_the_environment_from_before_the_pipeline_import(tmp_path, monkeypatch):
+    """Paddle writes OMP_NUM_THREADS=1 into this process when the pipeline is imported;
+    the detector must not inherit it."""
+    monkeypatch.setattr(combine_step, "LAUNCH_ENVIRONMENT", {"PATH": "/bin"})
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    calls = _record_predictor_call(monkeypatch)
+    _run_predictor(tmp_path)
+    assert calls[0]["env"] == {"PATH": "/bin"}
+
+
+def test_a_thread_count_set_before_the_release_started_reaches_the_detector(tmp_path, monkeypatch):
+    monkeypatch.setattr(combine_step, "LAUNCH_ENVIRONMENT", {"OMP_NUM_THREADS": "3"})
+    calls = _record_predictor_call(monkeypatch)
+    _run_predictor(tmp_path)
+    assert calls[0]["env"]["OMP_NUM_THREADS"] == "3"
+
+
+def test_the_detector_environment_is_a_copy(tmp_path, monkeypatch):
+    launch = {"PATH": "/bin"}
+    monkeypatch.setattr(combine_step, "LAUNCH_ENVIRONMENT", launch)
+    calls = _record_predictor_call(monkeypatch)
+    _run_predictor(tmp_path)
+    calls[0]["env"]["EXTRA"] = "x"
+    assert launch == {"PATH": "/bin"}
+
+
+def test_a_failing_detector_exit_code_is_returned_unchanged(tmp_path, monkeypatch):
+    _record_predictor_call(monkeypatch, returncode=3)
+    assert _run_predictor(tmp_path) == 3
+
+
+def test_the_release_records_the_environment_before_the_pipeline_sets_threads():
+    """In a fresh interpreter, as release.py runs: importing the pipeline sets
+    OMP_NUM_THREADS=1, and the environment the detector gets does not have it."""
+    import os
+    import subprocess
+
+    probe = (
+        "import os, sys; sys.path.insert(0, 'deploy'); "
+        "import release, combine_step; release._expose_pipeline(); import combine_rooms; "
+        "print(os.environ.get('OMP_NUM_THREADS'), combine_step.LAUNCH_ENVIRONMENT.get('OMP_NUM_THREADS'))"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "OMP_NUM_THREADS"}
+    out = subprocess.run([sys.executable, "-c", probe], cwd=PROJECT_ROOT, env=env,
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out[-2:] == ["1", "None"]
+
+
 # --- end to end, real detector -------------------------------------------------
 
 E2E_RUN = PROJECT_ROOT.parent / "adapter_real_v1_b1275"
